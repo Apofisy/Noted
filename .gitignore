@@ -1,0 +1,22 @@
+# build output and the programs (the programs go on the GitHub Release instead)
+build/
+bin/
+dist/
+release-1.0/
+toolchain/
+
+# anything holding real notes or private backups
+Noted-Data/
+backup-*/
+*-backup/
+old-logo-backup/
+*.dat
+settings.ini
+
+# unrelated folders that sit beside the project
+CODSafeTool_*/
+
+# editor and OS files
+.vs/
+*.user
+Thumbs.db

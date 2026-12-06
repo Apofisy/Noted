@@ -1,0 +1,73 @@
+cmake_minimum_required(VERSION 3.20)
+project(Noted C CXX RC)
+
+if(NOT WIN32)
+    message(FATAL_ERROR "Noted currently requires Windows and the Win32 API.")
+endif()
+
+# The .cpp files are C++ only because the Direct2D, GDI+ and spell-checking
+# headers have no C API.
+set(NOTED_SOURCES
+    src/main.c src/excel_paste.c src/links.c src/notes_file.c src/main_menu.c src/note_lock.c src/reminder_picker.c src/emoji_picker.c src/code_dialog.c src/shapes.c
+    src/ribbon_draw.cpp src/sketch.cpp src/picture_editor.cpp src/spell_review.cpp
+    src/noted.rc)
+
+set(NOTED_LIBS
+    user32 gdi32 comctl32 comdlg32 shell32 gdiplus ole32 advapi32 dwmapi uxtheme
+    d2d1 dwrite windowscodecs bcrypt winmm shlwapi)
+
+# Noted.exe          the normal program (notes live in %APPDATA%\Noted)
+# Noted-Portable.exe the same program, notes live in a "Noted-Data" folder next to it
+# Noted-Setup.exe    installer/uninstaller, carries Noted.exe inside it
+# Sounds, the picture and the icon are inside each .exe, so each is one file.
+foreach(target Noted NotedPortable)
+    add_executable(${target} WIN32 ${NOTED_SOURCES})
+    target_compile_features(${target} PRIVATE c_std_11)
+    target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+    set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_link_libraries(${target} PRIVATE ${NOTED_LIBS})
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /utf-8 $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
+    elseif(MINGW)
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+        target_link_options(${target} PRIVATE -municode)
+        target_link_libraries(${target} PRIVATE m)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endforeach()
+target_compile_definitions(NotedPortable PRIVATE NOTED_PORTABLE)
+set_target_properties(NotedPortable PROPERTIES OUTPUT_NAME "Noted-Portable")
+
+# The installer: Noted.exe is copied next to the build and packed into it.
+add_executable(NotedSetup WIN32 src/setup.c src/setup.rc)
+target_compile_definitions(NotedSetup PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+set_property(TARGET NotedSetup PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+target_link_libraries(NotedSetup PRIVATE user32 gdi32 shell32 ole32 advapi32 uuid gdiplus)
+set_target_properties(NotedSetup PROPERTIES OUTPUT_NAME "Noted-Setup")
+target_include_directories(NotedSetup PRIVATE ${CMAKE_BINARY_DIR}/payload ${CMAKE_SOURCE_DIR}/src)
+set_source_files_properties(src/setup.rc PROPERTIES OBJECT_DEPENDS
+                            ${CMAKE_BINARY_DIR}/payload/Noted.exe)
+add_dependencies(NotedSetup Noted)
+add_custom_command(TARGET Noted POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/payload
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:Noted> ${CMAKE_BINARY_DIR}/payload/Noted.exe)
+if(MSVC)
+    target_compile_options(NotedSetup PRIVATE /W4 /utf-8)
+elseif(MINGW)
+    target_link_options(NotedSetup PRIVATE -municode)
+endif()
+
+# Automated tests (no window needed): build the NotedTests target, then
+#   ctest --test-dir build -C Release
+enable_testing()
+add_executable(NotedTests tests/tests.c tests/tests_pixels.cpp src/links.c src/notes_file.c src/note_lock.c src/shapes.c src/picture_editor.cpp)
+target_compile_definitions(NotedTests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_features(NotedTests PRIVATE c_std_11)
+set_property(TARGET NotedTests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+target_include_directories(NotedTests PRIVATE src)
+target_link_libraries(NotedTests PRIVATE ${NOTED_LIBS})
+if(MSVC)
+    target_compile_options(NotedTests PRIVATE /utf-8)
+endif()
+add_test(NAME NotedTests COMMAND NotedTests)
