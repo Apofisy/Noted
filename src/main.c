@@ -12105,7 +12105,9 @@ static void SyncPencilScrollbar(Note *note, BOOL force)
      * alone misses a tall picture on the last line, so the larger of the two is used. */
     SCROLLINFO range = { sizeof(range), SIF_RANGE | SIF_PAGE, 0, 0, 0, 0, 0 };
     int native_max = 0;
-    if (GetScrollInfo(note->editor, SB_VERT, &range) && range.nMax > 0) {
+    /* nPage stays 0 until the editor has really filled the range in (without a native scrollbar it
+     * usually never does), and the untouched 0..100 must not be read as 100 pixels of note. */
+    if (GetScrollInfo(note->editor, SB_VERT, &range) && range.nPage > 0 && range.nMax > 0) {
         native_max = range.nMax - (int)range.nPage + 1;
         if (native_max < 0) native_max = 0;
     }
@@ -12147,6 +12149,9 @@ static void SyncPencilScrollbar(Note *note, BOOL force)
             SendMessageW(note->editor, EM_GETSCROLLPOS, 0, (LPARAM)&reached);
             SendMessageW(note->editor, EM_SETSCROLLPOS, 0, (LPARAM)&keep);
             SendMessageW(note->editor, WM_SETREDRAW, TRUE, 0);
+            /* Anything that changed while redrawing was off (text re-wrapped after a resize) was
+             * never marked for painting: without this the old layout stays on screen. */
+            InvalidateRect(note->editor, NULL, FALSE);
             if (reached.y > max + 24) max = reached.y; /* a picture the estimate did not see: the editor knows the end */
             measuring = FALSE;
         }

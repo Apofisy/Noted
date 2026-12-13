@@ -1,6 +1,6 @@
 # Noted
 
-Noted 1.0 is a Windows desktop sticky-note and notebook program written in C with the native
+Noted 1.0.1 is a Windows desktop sticky-note and notebook program written in C with the native
 Win32 API. It is an independent project informed by the public feature
 descriptions for [Zhorn Stickies](https://www.zhornsoftware.co.uk/stickies/);
 it does not use Stickies code or assets.
@@ -9,6 +9,13 @@ Made by - Apofisy -. Built with AI: the code was written by Claude (Anthropic).
 The same credit is in Help > About.
 
 ## Recent changes
+
+**1.0.1**
+
+- **Fixed: a popped-out note kept its old line wrapping after being resized** until something forced it to repaint.
+- **Fixed: a popped-out note showed a scrollbar for space that was not there.** The pencil looked as if there was more below, but the note could not scroll to it.
+
+**1.0 and earlier**
 
 - **Fixed: Noted could crash on exit, when deleting a note for good, or when restoring a backup.** A closing note released its memory while its text box still pointed at it. Found by running the program under a memory checker (AddressSanitizer); after the fix the same tests, and about 3000 random actions through every command that stays inside Noted, report no memory errors.
 - **Safer with your notes.** A damaged or missing notes file is no longer saved over: Noted keeps a copy in a `Damaged` folder, offers the last good copy, and otherwise closes without changing anything. A notes or drawings file held by another program, or written by a newer Noted, is left alone too. Saving writes the whole file, checks it, and only then puts it in place. Restoring a backup checks it first and cannot lose it half way. The lock settings are kept beside the backups, so a lost `settings.ini` does not make locked notes unopenable. Locking a note with many floating pictures no longer deletes the ones that did not fit (the limit went from 32 to 512). The Portable edition warns when it is run from inside a zip file.
