@@ -1,6 +1,6 @@
 # Noted
 
-Noted 1.0.1 is a Windows desktop sticky-note and notebook program written in C with the native
+Noted 1.1.0 is a Windows desktop sticky-note and notebook program written in C with the native
 Win32 API. It is an independent project informed by the public feature
 descriptions for [Zhorn Stickies](https://www.zhornsoftware.co.uk/stickies/);
 it does not use Stickies code or assets.
@@ -8,7 +8,58 @@ it does not use Stickies code or assets.
 Made by - Apofisy -. Built with AI: the code was written by Claude (Anthropic).
 The same credit is in Help > About.
 
+## Screenshots
+
+**The notebook:** branches, groups and pages on the left, the page on the right, with headings, numbered and lettered lists, to-dos, a table and a picture.
+
+![Noted's main window with a page about a weekend trip](docs/screenshots/main-window.png)
+
+**A sticky note on the desktop** (any page can pop out as one), and **the Drawing board**, here marking up a picture from a note:
+
+<p>
+  <img src="docs/screenshots/sticky-note.png" alt="A page popped out as a sticky note" width="40%">
+  <img src="docs/screenshots/drawing-board.png" alt="The Drawing board editing a picture from a note" width="58%">
+</p>
+
 ## Recent changes
+
+**1.1.0: notes with more structure**
+
+- **Numbered steps on notes.** *Draw → Numbered step* puts a round numbered marker (1, 2, 3 …) wherever you click on a page, in the colour you pick, as on the Drawing board. Drag a step to move it, drag its handle to make it bigger, and delete one to renumber the others.
+- **Numbered and lettered lists.** *Format → Numbered* offers 1. 2. 3., 1) 2) 3), a. b. c., a) b) c), A. B. C., i. ii. iii. and I. II. III. (Ctrl+/ for 1. 2. 3.; they are also in the right-click menu under Paragraph). **Indent** and **Outdent** (Tab and Shift+Tab on a list item, or Alt+Shift+Right/Left) move an item a level: 1. → a. → i., and coming back out carries on the outer count (1. 2. *a. b.* 3.).
+- **Lists start as you type, with the spacing done for you.** Type `1. `, `1) `, `a. `, `a) `, `A. `, `i. `, `- `, `* ` or `[] ` at the start of a line and it becomes that kind of list or a to-do. Every list and to-do keeps an even gap after its mark and a hanging indent, so a long item wraps under its own words, not under the number or box. Enter starts the next item (to-dos too); Enter on an empty item ends the list (in a sub-list, it goes back a level first), and Backspace at the start of an item takes its number off.
+- Fixed: making a long, wrapped line a to-do put a box at the start of every screen line of it. It now gets one box.
+- Fixed: *Normal text* and *Clear formatting* made text a little bigger (11 pt) than the text you type (9.75 pt, Windows' standard size). They now go back to the typing size, and pages brought in from OneNote use it too.
+- **Headings.** *Format → Styles* gives Heading 1, 2 and 3, Normal text and Clear formatting (Ctrl+Alt+1, 2, 3, Ctrl+Alt+0, Ctrl+Space). They are also in the right-click menu under Paragraph.
+- **Tables.** *Insert → Table* adds a table from 2×2 to 6×8, or any size up to 20×60. Tab moves between the cells. Right-click in a table (or *Insert → Table → This table*) to insert a row above or below, a column left or right, delete a row, a column or the table, or select it; the table keeps its width and its cells keep their formatting.
+- **Tables from and to Excel.** *Insert → Table → From an Excel or CSV file…* brings in a sheet of an .xlsx workbook (you pick the sheet if there are several) or a .csv/.txt file, with the first row in bold; dates and numbers come in as Excel shows them. A table can be saved as an Excel file (.xlsx) or a CSV file, or copied to paste straight into Excel. (Old .xls files: save them as .xlsx in Excel first.)
+- **One Search button for everything.** *Home → Search* now holds **Search all notes** (Ctrl+E or Ctrl+K), **Find in this note** (Ctrl+F) and **Replace in this note** (Ctrl+H, with Replace all); the separate *Find in note* button is gone. Find starts with the words already in the search box.
+- **Print** (*File → Print*, Ctrl+P): prints the note, or saves it as a PDF with Microsoft Print to PDF, with its title at the top and 2 cm margins. Shapes and floating pictures are not printed yet.
+- **Edit a note's pictures in the Drawing board.** Double-click a picture in a note (or right-click it → *Edit in the Drawing board*, or *Draw → Edit picture*) to draw on it, crop, turn, mirror or rub out parts of it with all the board's tools, then **Save to note** puts it back where it was. This works for pictures in the text and for floating ones, and see-through parts stay see-through.
+- **Import from OneNote.** *File → Import → From OneNote* brings your notebooks in from OneNote for Windows (all of them, or the one you pick): each notebook becomes a branch, each section a group, each page a note, with sub-pages indented, the original dates, and the text, headings, bullet and numbered lists, to-dos, tables, links and pictures. Quick Notes come too. OneNote itself is not changed. Handwriting, drawings and attached files stay in OneNote (the page says where they were), and password-protected sections are skipped until you unlock them. Needs the OneNote desktop app (Microsoft 365 or Office); the Windows 10 "OneNote for Windows 10" app can't be read by other programs.
+- Notes on the desktop have Print, Find, Replace and Table in their menus too.
+- A note with no title now shows its first line in grey in the title box and on its window, as it already did in the list, instead of "Untitled note".
+- If the Print window can't open (for example, if no printer is installed), Noted now says why instead of doing nothing.
+- The keyboard shortcuts list (Help) shows the new keys.
+
+**1.1.0: a new Drawing board**
+
+The Drawing board was rebuilt from the ground up to work like a real paint program (Paint, with layers as in GIMP).
+
+- **A ribbon laid out like Paint's.** *Clipboard* (Paste, with Paste from a file; Cut; Copy), *Image* (Select, Free-form select, Smart select; a Select menu with Select all, nothing, Invert, Delete, Soften the edge and Select the background; Crop; Resize; Rotate; Flip), *Tools* (Pencil, Highlighter, Fill with colour, Text, Eraser, Colour picker, Numbered steps), *Shapes* (line, arrow, rectangle, rounded rectangle, oval, triangle, diamond, star, speech bubble; Outline and Fill), *Size* (a slider from 1 to 100 pixels) and *Colours*.
+- **Colour 1 and colour 2, as in Paint.** The left mouse button draws with colour 1 and the right button with colour 2; shapes are outlined in colour 1 and filled with colour 2. Click Colour 1 or Colour 2, then a colour of the palette (right-click a swatch for colour 2). **Edit colours** makes any colour; **X** swaps the two.
+- **Shapes stay editable until you finish them.** After you draw a shape it keeps its handles: drag them to resize it, drag the shape to move it, change its colour, size, outline or fill. It becomes part of the picture when you click elsewhere, press Enter or pick another tool. Shift keeps lines at 45 degrees and boxes and ovals even.
+- **A picked area works like Paint's selection.** Drag inside it to move it; it then has eight handles to resize it and a round handle to turn it, which clicks into place at 0, 90, 180 and 270 degrees (Shift: steps of 15). Ctrl+drag leaves a copy behind, the arrow keys nudge it, Delete removes it, and a click outside (or Enter or Esc) puts it down. Rotate and Flip act on the picked area, or on the whole picture when nothing is picked. Shift adds to a pick, Ctrl takes away, and drawing stays inside the picked area.
+- **Pasted pictures keep their transparency** and arrive as a floating piece on their own layer, ready to move, resize and turn. A picture larger than the canvas makes the canvas larger. You can also drop a picture file on the board, or use Paste from a file.
+- **New tools:** **Fill with colour** (fills the area of one colour, without a pale seam along anti-aliased edges), the **Colour picker**, **Crop** (to the picked area; a free-form pick is cut to its shape), **Resize** (25% to 200%, or trim the empty edges), and **canvas size handles** on the right and bottom edges of the canvas.
+- **Better text.** Drag a box (or click) and type several lines; the box grows as you type and the text wraps. Choose any font and size, bold, italic, underline, and text on a box of colour 2. What you see while typing is exactly what goes into the picture.
+- **Layers** with small pictures of each layer in the panel. Right-click a layer for Rename, Show, See-through (100%, 75%, 50%, 25%), New, Copy, Merge down, Clear and Delete. The eraser makes a layer see-through, and paints white on the background.
+- **A status bar** shows where the mouse is, the size of the picked area and the size of the picture. **Ctrl+mouse wheel** zooms (in Paint's steps, up to 1600%), the wheel scrolls, Shift+wheel scrolls sideways, Space+drag or the middle button moves the view. The window can be resized and maximised.
+- **Keys:** P pencil, H highlighter, E eraser, K fill, I colour picker, T text, L line, A arrow, R rectangle, O oval, N numbers, S select, F free-form select, W smart select, [ and ] size; Ctrl+Z / Ctrl+Y undo and redo (50 steps), Ctrl+A, Ctrl+D, Ctrl+Shift+I, Ctrl+X, Ctrl+C, Ctrl+V, Ctrl+Shift+X crop, Ctrl+0 / Ctrl+1 / Ctrl+plus / Ctrl+minus zoom, Ctrl+Enter inserts into the note.
+- **Faster.** Drawing costs about 5 ms per mouse move including the repaint, and a full repaint about 6 ms (it was about 28 ms).
+- **Closing the board with Cancel or Esc asks first** if you drew anything, so a drawing is not thrown away by mistake.
+- **A new icon for Draw > Drawing board** (the artist with a palette).
+- **Other fixes:** a shape with too few points in a damaged notes file no longer reads random memory when drawn; a few unsafe pointer uses found by static analysis were tidied up.
 
 **1.0.1**
 

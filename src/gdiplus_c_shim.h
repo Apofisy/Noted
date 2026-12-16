@@ -65,6 +65,19 @@ GpStatus WINAPI GdipImageRotateFlip(GpImage *image, INT type);
 GpStatus WINAPI GdipDrawRectangleI(GpGraphics *graphics, GpPen *pen, INT x, INT y, INT width, INT height);
 GpStatus WINAPI GdipDrawPolygonI(GpGraphics *graphics, GpPen *pen, const GpPoint *points, INT count);
 GpStatus WINAPI GdipDrawLinesI(GpGraphics *graphics, GpPen *pen, const GpPoint *points, INT count);
+/* text as a path (the numbered steps) */
+typedef struct GpFontFamily GpFontFamily;
+typedef struct GpStringFormat GpStringFormat;
+typedef struct { REAL X, Y, Width, Height; } GpRectF;
+GpStatus WINAPI GdipCreateFontFamilyFromName(const WCHAR *name, void *collection, GpFontFamily **family);
+GpStatus WINAPI GdipDeleteFontFamily(GpFontFamily *family);
+GpStatus WINAPI GdipCreateStringFormat(INT attributes, LANGID language, GpStringFormat **format);
+GpStatus WINAPI GdipDeleteStringFormat(GpStringFormat *format);
+GpStatus WINAPI GdipSetStringFormatAlign(GpStringFormat *format, INT align);
+GpStatus WINAPI GdipSetStringFormatLineAlign(GpStringFormat *format, INT align);
+GpStatus WINAPI GdipAddPathString(GpPath *path, const WCHAR *text, INT length, const GpFontFamily *family, INT style,
+                                  REAL size, const GpRectF *layout, const GpStringFormat *format);
+GpStatus WINAPI GdipGetPathWorldBoundsI(GpPath *path, GpRect *bounds, const void *matrix, const GpPen *pen);
 #ifdef __cplusplus
 }
 #endif

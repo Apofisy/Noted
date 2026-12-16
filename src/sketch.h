@@ -4,7 +4,10 @@
  * numbered steps and cover-up boxes, in
  * a choice of colours and thicknesses. The finished drawing comes back as a
  * PNG so it can be inserted into a note like any other picture. It can also
- * start from the picture on the clipboard (a screenshot, say) to mark it up. */
+ * start from the picture on the clipboard (a screenshot, say) to mark it up.
+ * It works like a paint program: layers of pixels, shapes and text that stay
+ * editable until you finish them, and a picked area that can be moved, resized
+ * and turned with handles. */
 #include <windows.h>
 #include <objidl.h>
 
@@ -20,14 +23,22 @@ enum {
     SKETCH_CIRCLE,
     SKETCH_MARKER,
     SKETCH_TEXT,
-    SKETCH_ERASER, /* rubs out parts of the drawing (not the picture underneath) */
+    SKETCH_ERASER, /* rubs out: see-through on a layer, the paper colour on the background */
     SKETCH_STEP,   /* a numbered badge: 1, 2, 3... */
-    SKETCH_BLOCK,  /* a solid box that covers something up */
+    SKETCH_BLOCK,  /* (old) a solid box: now a box with a fill */
     SKETCH_SELECT, /* pick an area by dragging a box */
     SKETCH_WAND,   /* smart select: click a colour, the area of similar colour is picked */
     SKETCH_LASSO,  /* pick the inside of a freehand outline */
-    SKETCH_MOVE,   /* drag the picked area somewhere else */
-    SKETCH_ROTATE, /* turn the picked area (or the whole picture) with the round handle */
+    SKETCH_MOVE,   /* (old) same as SKETCH_SELECT */
+    SKETCH_ROTATE, /* (old) same as SKETCH_SELECT */
+    SKETCH_OBJECT, /* (old) same as SKETCH_SELECT */
+    SKETCH_FILL,   /* fill an area of one colour */
+    SKETCH_PICKER, /* take a colour from the picture */
+    SKETCH_RRECT,  /* rounded box */
+    SKETCH_TRIANGLE,
+    SKETCH_DIAMOND,
+    SKETCH_STAR,
+    SKETCH_CALLOUT, /* a speech bubble */
     SKETCH_TOOL_COUNT
 };
 
@@ -43,6 +54,14 @@ typedef struct {
 BOOL SketchRun(HWND owner, int tool, COLORREF paper, BOOL from_clipboard,
                SketchResult *result);
 BOOL SketchClipboardHasImage(void);
+
+/* The board on a picture of the note, to change it (bytes of a PNG, JPEG, ... file, turned by `quarter_turns`).
+ * `shown_w`/`shown_h` get its size on the board. Returns TRUE with the changed picture as a PNG. */
+BOOL SketchEditPicture(HWND owner, const BYTE *bytes, size_t size, int quarter_turns, int *shown_w, int *shown_h,
+                       SketchResult *result);
+/* The same for a picture file; the changed picture is written to `destination` as a PNG. */
+BOOL SketchEditFile(HWND owner, const WCHAR *source, int quarter_turns, const WCHAR *destination, int *old_w,
+                    int *old_h, int *new_w, int *new_h);
 
 /* One ready-made shape (SKETCH_BOX, _CIRCLE, _ARROW or _LINE) in `color`, on a see-through
  * background, as a PNG to put straight into a note. Returns FALSE for other tools. */

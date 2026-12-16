@@ -4,6 +4,7 @@
  * text (the scroll position is added when the mouse is read and taken off when painting). */
 #include "shapes.h"
 #include "picture_editor.h"
+#include "sketch.h"
 
 #include <richedit.h>
 #include <math.h>
@@ -20,7 +21,7 @@
 #define HIT_SLOP 7
 #define HANDLE_SIZE 8
 
-enum { K_LINE, K_ARROW, K_RECT, K_TRIANGLE, K_ELLIPSE, K_FREE, K_PICTURE };
+enum { K_LINE, K_ARROW, K_RECT, K_TRIANGLE, K_ELLIPSE, K_FREE, K_PICTURE, K_STEP /* a numbered circle */ };
 
 typedef struct Shape {
     int kind;
@@ -42,6 +43,7 @@ typedef struct Shape {
     int tv_n;
     unsigned short *mask; /* K_PICTURE: per row, where the picture is not see-through (0..1000 across), from its alpha */
     int mask_h;
+    int number;      /* K_STEP: the number shown in it */
     WCHAR name[40];  /* K_PICTURE: the file in the pictures folder */
     GpImage *image;  /* K_PICTURE: loaded on first use */
     GpImage *cache;  /* K_PICTURE: the picture already scaled to the size it is shown at, so a repaint is a plain copy */
@@ -389,6 +391,12 @@ static BOOL HitShape(const Shape *s, POINT p)
     case K_PICTURE: {
         RECT r = BoxOf(s);
         return p.x >= r.left - 3 && p.x <= r.right + 3 && p.y >= r.top - 3 && p.y <= r.bottom + 3;
+    }
+    case K_STEP: {
+        RECT r = BoxOf(s);
+        double rx = (r.right - r.left) / 2.0 + 3, ry = (r.bottom - r.top) / 2.0 + 3;
+        double dx = (p.x - (r.left + r.right) / 2.0) / rx, dy = (p.y - (r.top + r.bottom) / 2.0) / ry;
+        return dx * dx + dy * dy <= 1.0;
     }
     case K_ELLIPSE: {
         RECT r = BoxOf(s);
@@ -811,10 +819,60 @@ static void DrawPicture(GpGraphics *g, Shape *s, int dy)
     }
 }
 
+/* A numbered step: a filled circle in the shape's colour with its number in white (black on a light colour). */
+static void DrawStep(GpGraphics *g, const Shape *s, int dy)
+{
+    RECT r = BoxOf(s);
+    int size = r.right - r.left;
+    if (size < 4 || r.bottom - r.top < 4) return;
+    GpSolidFill *fill = NULL;
+    if (GdipCreateSolidFill(Argb(s->color), &fill) == Ok) {
+        GdipFillEllipseI(g, (GpBrush *)fill, r.left, r.top - dy, size, r.bottom - r.top);
+        GdipDeleteBrush((GpBrush *)fill);
+    }
+    COLORREF c = s->color;
+    BOOL light = (GetRValue(c) * 299 + GetGValue(c) * 587 + GetBValue(c) * 114) / 1000 > 170;
+    WCHAR text[12];
+    swprintf(text, _countof(text), L"%d", s->number > 0 ? s->number : 1);
+    int digits = (int)wcslen(text);
+    REAL em = (REAL)(r.bottom - r.top) * (digits >= 3 ? 0.42f : digits == 2 ? 0.52f : 0.62f);
+    GpFontFamily *family = NULL;
+    GpPath *path = NULL;
+    if (GdipCreateFontFamilyFromName(L"Segoe UI", NULL, &family) == Ok && GdipCreatePath(FillModeAlternate, &path) == Ok) {
+        GpRectF layout = { 0.0f, 0.0f, 1000.0f, 1000.0f };
+        if (GdipAddPathString(path, text, digits, family, 1 /* bold */, em, &layout, NULL) == Ok) {
+            /* centred on the ink of the digits, not on the font's line box */
+            GpRect ink = { 0, 0, 0, 0 };
+            GdipGetPathWorldBoundsI(path, &ink, NULL, NULL);
+            REAL cx = (r.left + r.right) / 2.0f, cy = (r.top + r.bottom) / 2.0f - dy;
+            GpRectF placed = { cx - (ink.X + ink.Width / 2.0f), cy - (ink.Y + ink.Height / 2.0f), 1000.0f, 1000.0f };
+            GdipDeletePath(path);
+            path = NULL;
+            if (GdipCreatePath(FillModeAlternate, &path) != Ok ||
+                GdipAddPathString(path, text, digits, family, 1, em, &placed, NULL) != Ok) {
+                if (path) GdipDeletePath(path);
+                GdipDeleteFontFamily(family);
+                return;
+            }
+            GpSolidFill *ink_brush = NULL;
+            if (GdipCreateSolidFill(light ? 0xFF1E1E1Eu : 0xFFFFFFFFu, &ink_brush) == Ok) {
+                GdipFillPath(g, (GpBrush *)ink_brush, path);
+                GdipDeleteBrush((GpBrush *)ink_brush);
+            }
+        }
+    }
+    if (path) GdipDeletePath(path);
+    if (family) GdipDeleteFontFamily(family);
+}
+
 static void DrawOne(GpGraphics *g, const Shape *s, int dy)
 {
     if (s->kind == K_PICTURE) {
         DrawPicture(g, (Shape *)s, dy);
+        return;
+    }
+    if (s->kind == K_STEP) {
+        if (s->count >= 2) DrawStep(g, s, dy);
         return;
     }
     GpPen *pen = NULL;
@@ -828,8 +886,14 @@ static void DrawOne(GpGraphics *g, const Shape *s, int dy)
     if (s->fill && (s->kind == K_RECT || s->kind == K_ELLIPSE || s->kind == K_TRIANGLE)) {
         GdipCreateSolidFill((Argb(s->color) & 0x00FFFFFFu) | 0x58000000u, &tint);
     }
-    GpPoint pts[MAX_FREE_POINTS];
+    GpPoint pts[MAX_FREE_POINTS] = { { 0, 0 } };
     int count = s->count > MAX_FREE_POINTS ? MAX_FREE_POINTS : s->count;
+    int needed = s->kind == K_TRIANGLE ? 3 : s->kind == K_FREE ? 1 : 2;
+    if (count < needed) { /* a damaged shape (from a damaged file): nothing to draw */
+        if (tint) GdipDeleteBrush((GpBrush *)tint);
+        GdipDeletePen(pen);
+        return;
+    }
     for (int i = 0; i < count; ++i) {
         pts[i].X = s->points[i].x;
         pts[i].Y = s->points[i].y - dy;
@@ -1199,6 +1263,7 @@ static BOOL RowSpan(Shape *s, double y, double *l, double *r)
         *r = b.right;
         return TRUE;
     }
+    case K_STEP:
     case K_ELLIPSE: {
         double rx = (b.right - b.left) / 2.0, ry = (b.bottom - b.top) / 2.0;
         double cx = b.left + rx, cy = b.top + ry;
@@ -1615,6 +1680,43 @@ BOOL ShapesMessage(HWND editor, ShapeSet **setp, UINT message, WPARAM wparam, LP
             InvalidateRect(editor, NULL, FALSE);
             return TRUE;
         }
+        if (g_tool == SHAPE_TOOL_STEP) {
+            /* on a step: move it; elsewhere: a new step with the next number, which can be dragged straight away */
+            Shape *hit = ShapeAt(set, p);
+            Remember(set);
+            ClearExtras(set);
+            if (hit && hit->kind == K_STEP) {
+                set->selected = hit;
+            } else {
+                int next = 0;
+                for (Shape *s = set->first; s; s = s->next) {
+                    if (s->kind == K_STEP && s->number > next) next = s->number;
+                }
+                Shape *step = NewShape(K_STEP, 2);
+                if (!step) {
+                    ForgetLast(set);
+                    return TRUE;
+                }
+                int size = 20 + g_width * 3;
+                step->number = next + 1;
+                step->points[0].x = p.x - size / 2;
+                step->points[0].y = p.y - size / 2;
+                if (step->points[0].x < 2) step->points[0].x = 2;
+                if (step->points[0].y < 0) step->points[0].y = 0;
+                step->points[1].x = step->points[0].x + size;
+                step->points[1].y = step->points[0].y + size;
+                AddShape(set, step);
+                AttachShape(editor, step);
+                set->selected = step;
+                *changed = TRUE;
+            }
+            set->all = FALSE;
+            g_drag = DRAG_MOVE;
+            SaveGeometry(set->selected);
+            SetCapture(editor);
+            InvalidateRect(editor, NULL, FALSE);
+            return TRUE;
+        }
         set->selected = NULL;
         ClearExtras(set);
         if (g_tool == SHAPE_TOOL_PEN) {
@@ -1724,6 +1826,22 @@ BOOL ShapesMessage(HWND editor, ShapeSet **setp, UINT message, WPARAM wparam, LP
                     else now.right = p.x;
                     if (now.left > now.right) { LONG t = now.left; now.left = now.right; now.right = t; }
                     if (now.top > now.bottom) { LONG t = now.top; now.top = now.bottom; now.bottom = t; }
+                }
+                if (s->kind == K_STEP) {
+                    /* a step stays round, between 14 and 160 pixels across, around its middle for a side handle */
+                    LONG side = now.right - now.left > now.bottom - now.top ? now.right - now.left : now.bottom - now.top;
+                    if ((g_handle & 1) == 1) side = (g_handle == 1 || g_handle == 5) ? now.bottom - now.top : now.right - now.left;
+                    if (side < 14) side = 14;
+                    if (side > 160) side = 160;
+                    LONG cx = (old.left + old.right) / 2, cy = (old.top + old.bottom) / 2;
+                    if ((g_handle & 1) == 1) {
+                        if (g_handle == 1 || g_handle == 5) { now.left = cx - side / 2; now.right = now.left + side; }
+                        else { now.top = cy - side / 2; now.bottom = now.top + side; }
+                        if (g_handle == 1) now.top = now.bottom - side;
+                        if (g_handle == 5) now.bottom = now.top + side;
+                        if (g_handle == 7) now.left = now.right - side;
+                        if (g_handle == 3) now.right = now.left + side;
+                    }
                 }
                 ScaleTo(s, now);
             }
@@ -1928,14 +2046,34 @@ static void FitShape(Shape *s, LONG limit)
     for (int i = 0; i < s->count && i < MAX_FREE_POINTS; ++i) s->points[i].x += shift;
 }
 
+/* The steps numbered 1, 2, 3... again in the order of their numbers (after one was deleted). */
+void ShapesRenumberSteps(ShapeSet *set)
+{
+    if (!set) return;
+    int assigned = 0;
+    for (;;) { /* the lowest step not done yet gets the next number (kept above the range until the end) */
+        Shape *lowest = NULL;
+        for (Shape *s = set->first; s; s = s->next) {
+            if (s->kind == K_STEP && s->number < 2000000 && (!lowest || s->number < lowest->number)) lowest = s;
+        }
+        if (!lowest) break;
+        lowest->number = 2000000 + (++assigned);
+    }
+    for (Shape *s = set->first; s; s = s->next) {
+        if (s->kind == K_STEP && s->number > 2000000) s->number -= 2000000;
+    }
+}
+
 BOOL ShapesAction(ShapeSet *set, int action, HWND editor)
 {
     if (!set || !(set->selected || (set->all && set->first))) return FALSE;
     Remember(set);
     if (action == SHAPE_ACTION_DELETE) {
+        BOOL steps = FALSE;
         for (Shape *s = set->first; s;) {
             Shape *next = s->next;
             if (IsActed(set, s)) {
+                if (s->kind == K_STEP) steps = TRUE;
                 if (editor) ClearApplied(editor, s);
                 RemoveShape(set, s);
             }
@@ -1943,6 +2081,7 @@ BOOL ShapesAction(ShapeSet *set, int action, HWND editor)
         }
         set->selected = NULL;
         set->all = FALSE;
+        if (steps) ShapesRenumberSteps(set);
         return TRUE;
     }
     LONG limit = 4000;
@@ -1983,7 +2122,7 @@ BOOL ShapesEditPicture(ShapeSet *set, HWND editor)
     swprintf(target, _countof(target), L"%s\\%s", g_picture_dir, name);
     int old_w = 0, old_h = 0, new_w = 0, new_h = 0;
     HWND owner = editor ? GetAncestor(editor, GA_ROOT) : NULL;
-    if (!PictureEditorRun(owner, source, s->rot, target, &old_w, &old_h, &new_w, &new_h) || old_w <= 0 || old_h <= 0 ||
+    if (!SketchEditFile(owner, source, s->rot, target, &old_w, &old_h, &new_w, &new_h) || old_w <= 0 || old_h <= 0 ||
         new_w <= 0 || new_h <= 0) {
         return FALSE;
     }
@@ -2227,6 +2366,7 @@ void ShapesWrite(ShapeSet *set, FILE *file, const char *tag)
             for (int i = 0; i < s->tv_n && i < 24; ++i) fprintf(file, ",%d", s->tv[i]);
         }
         if (s->anchor_cp >= 0) fprintf(file, "|n:%ld,%d", (long)s->anchor_cp, s->anchor_off);
+        if (s->kind == K_STEP) fprintf(file, "|s:%d", s->number);
         if (s->kind == K_PICTURE) {
             char name[48];
             WideCharToMultiByte(CP_UTF8, 0, s->name, -1, name, (int)sizeof(name), NULL, NULL);
@@ -2242,9 +2382,9 @@ void ShapesParse(ShapeSet **setp, const char *rest)
     unsigned color = 0;
     int used = 0;
     if (sscanf(rest, "%d|%u|%d|%d|%d%n", &kind, &color, &width, &behind, &n, &used) < 5) return;
-    if (kind < 0 || kind > K_PICTURE || n < 1 || n > MAX_FREE_POINTS) return;
+    if (kind < 0 || kind > K_STEP || n < 1 || n > MAX_FREE_POINTS) return;
     if ((kind == K_TRIANGLE && n != 3) || ((kind == K_LINE || kind == K_ARROW || kind == K_RECT ||
-                                            kind == K_ELLIPSE || kind == K_PICTURE) && n != 2)) {
+                                            kind == K_ELLIPSE || kind == K_PICTURE || kind == K_STEP) && n != 2)) {
         return;
     }
     Shape *s = NewShape(kind, n);
@@ -2304,6 +2444,14 @@ void ShapesParse(ShapeSet **setp, const char *rest)
             s->anchor_cp = cp;
             s->anchor_off = off;
             p += 3 + step;
+        }
+    }
+    if (kind == K_STEP) {
+        int number = 1;
+        if (p[0] == '|' && p[1] == 's' && p[2] == ':' && sscanf(p + 3, "%d", &number) == 1 && number > 0 && number < 100000) {
+            s->number = number;
+        } else {
+            s->number = 1;
         }
     }
     if (kind == K_PICTURE) {

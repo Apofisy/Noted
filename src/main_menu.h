@@ -128,7 +128,15 @@ enum {
     NOTED_RIBBON_SHAPE_FIT,     /* make it fit the width of the note */
     NOTED_RIBBON_SHAPE_FLOAT,   /* a picture in the line of text becomes a floating one */
     NOTED_RIBBON_SHAPE_EDIT,    /* the picture editor: any angle, mirror, pick an area by colour */
-    NOTED_RIBBON_LAST = NOTED_RIBBON_SHAPE_EDIT,
+    NOTED_RIBBON_NUMBERED,      /* 1. 2. 3. list */
+    NOTED_RIBBON_INDENT,
+    NOTED_RIBBON_OUTDENT,
+    NOTED_RIBBON_STYLES,        /* the "Styles" menu: headings, normal text, clear formatting */
+    NOTED_RIBBON_TABLE,         /* the "Table" menu: pick a size */
+    NOTED_RIBBON_FIND,          /* find and replace in the open note */
+    NOTED_RIBBON_PRINT,
+    NOTED_RIBBON_SHAPE_STEP,    /* numbered steps 1, 2, 3 on the note */
+    NOTED_RIBBON_LAST = NOTED_RIBBON_SHAPE_STEP,
     /* Kept for older callers: toggles between notebook and list view. */
     NOTED_RIBBON_VIEW
 };

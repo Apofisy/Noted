@@ -109,7 +109,8 @@ typedef struct {
 
 static const RibbonItem file_items[] = {
     { L"Note", E_FLOPPY, L"Save now", L"Save every note now.  Ctrl+S\nNoted also saves on its own a moment after each change.", NOTED_RIBBON_SAVE, KIND_LARGE, 0 },
-    { L"Note", E_INBOX, L"Import", L"Bring a .txt or .rtf file in as a new note.", NOTED_RIBBON_IMPORT, KIND_LARGE, 0 },
+    { L"Note", E_INBOX, L"Import", L"Bring a .txt or .rtf file in as a new note, or all your notebooks from OneNote.", NOTED_RIBBON_IMPORT, KIND_LARGE, F_DROPDOWN },
+    { L"Share", L"\U0001F5A8\uFE0F", L"Print", L"Print the open note, with its title.  Ctrl+P\nChoose \"Microsoft Print to PDF\" as the printer to make a PDF of it.", NOTED_RIBBON_PRINT, KIND_LARGE, 0 },
     { L"Share", E_OUTBOX, L"Export", L"Save the selected note as a .txt or .rtf file.", NOTED_RIBBON_EXPORT, KIND_LARGE, 0 },
     { L"Share", E_ENVELOPE, L"Email draft", L"Open the selected note as a draft in your mail app.\nNothing is sent until you press Send there.", NOTED_RIBBON_EMAIL, KIND_LARGE, 0 },
     { L"Backup", E_CABINET, L"Back up now", L"Copy all notes to the Backups folder now.\nA backup is also made once a day; the latest 30 are kept.", NOTED_RIBBON_BACKUP, KIND_LARGE, 0 },
@@ -135,12 +136,13 @@ static const RibbonItem home_items[] = {
     { L"Clipboard", E_SCISSORS, L"Cut", L"Cut the selection.  Ctrl+X", NOTED_RIBBON_CUT, KIND_SMALL, 0 },
     { L"Clipboard", E_PAGE, L"Copy", L"Copy the selection.  Ctrl+C", NOTED_RIBBON_COPY, KIND_SMALL, 0 },
     { L"Clipboard", E_ABC, L"Select all", L"Select all the text in the box you are typing in.  Ctrl+A", NOTED_RIBBON_SELECT_ALL, KIND_SMALL, 0 },
-    { L"Find", E_MAGNIFIER, L"Search", L"Search titles, text, tags, dates and reminders.  Ctrl+K", NOTED_RIBBON_SEARCH, KIND_LARGE, 0 },
+    { L"Find", E_MAGNIFIER, L"Search", L"Search all notes (titles, text, tags, dates and reminders), or find and replace in the open note.\nCtrl+E all notes, Ctrl+F this note, Ctrl+H replace.", NOTED_RIBBON_SEARCH, KIND_LARGE, F_DROPDOWN },
 };
 
 static const RibbonItem insert_items[] = {
     { L"Insert", E_LINK, L"Link", L"Add a clickable link. Selected text becomes its label.", NOTED_RIBBON_LINK, KIND_LARGE, 0 },
     { L"Insert", E_BOOK, L"Note link", L"Link to another note: [[Note title]]. Selected words become the link; otherwise pick a note from the list.", NOTED_RIBBON_NOTE_LINK, KIND_LARGE, 0 },
+    { L"Insert", L"\U0001F5C3\uFE0F", L"Table", L"Put a table in the note. Tab and Shift+Tab move between the cells; Tab in the last cell adds a row.", NOTED_RIBBON_TABLE, KIND_LARGE, F_DROPDOWN },
     { L"Insert", E_PICTURE, L"Picture", L"Insert a PNG, JPEG, GIF, BMP or TIFF picture.", NOTED_RIBBON_PICTURE, KIND_LARGE, 0 },
     { L"Insert", L"\U0001F600", L"Emoji", L"Insert a coloured emoji picture from a small picker. It also links to the Windows emoji panel (Win + .).", NOTED_RIBBON_EMOJI, KIND_LARGE, 0 },
     { L"Insert", L"@500", L"File path", L"Insert the full path of a file on this PC.", NOTED_RIBBON_FILE_PATH, KIND_LARGE, 0 },
@@ -213,9 +215,13 @@ static const RibbonItem format_items[] = {
     { L"Paragraph", L"\uE8E4", L"Left", L"Line the paragraph up on the left.", NOTED_RIBBON_ALIGN_LEFT, KIND_SMALL, F_ICON },
     { L"Paragraph", L"\uE8E3", L"Center", L"Center the paragraph.", NOTED_RIBBON_ALIGN_CENTER, KIND_SMALL, F_ICON },
     { L"Paragraph", L"\uE8E2", L"Right", L"Line the paragraph up on the right.", NOTED_RIBBON_ALIGN_RIGHT, KIND_SMALL, F_ICON },
-    { L"Paragraph", E_DIAMOND, L"Bullets", L"Turn the current lines into a bulleted list.", NOTED_RIBBON_BULLETS, KIND_SMALL, 0 },
-    { L"Paragraph", E_CHECK, L"To-do", L"Turn the current lines into checkboxes.  Ctrl+L", NOTED_RIBBON_TODO, KIND_SMALL, 0 },
+    { L"Paragraph", E_DIAMOND, L"Bullets", L"Turn the current lines into a bulleted list.  Ctrl+.\nOr type \"- \" or \"* \" at the start of a line.", NOTED_RIBBON_BULLETS, KIND_SMALL, 0 },
+    { L"Paragraph", L"1.", L"Numbered", L"Number the current lines: 1. 2. 3., 1) 2) 3), a. b. c., A. B. C., i. ii. iii. or I. II. III.\nCtrl+/ for 1. 2. 3. Or just type \"1. \" or \"a) \" at the start of a line.", NOTED_RIBBON_NUMBERED, KIND_SMALL, F_GLYPH | F_BOLD | F_DROPDOWN },
+    { L"Paragraph", L"\u21E5", L"Indent", L"Move the paragraph (or list item) in by one step.  Tab in a list, or Alt+Shift+Right", NOTED_RIBBON_INDENT, KIND_SMALL, F_GLYPH },
+    { L"Paragraph", L"\u21E4", L"Outdent", L"Move the paragraph (or list item) back out.  Shift+Tab, or Alt+Shift+Left", NOTED_RIBBON_OUTDENT, KIND_SMALL, F_GLYPH },
+    { L"Paragraph", E_CHECK, L"To-do", L"Turn the current lines into checkboxes.  Ctrl+L\nOr type \"[] \" at the start of a line. Enter starts the next to-do; Enter on an empty one ends the list.", NOTED_RIBBON_TODO, KIND_SMALL, 0 },
     { L"Paragraph", L"Aa", L"Change case", L"UPPERCASE, lowercase or Title Case for the selected text.", NOTED_RIBBON_CASE, KIND_SMALL, F_GLYPH | F_DROPDOWN },
+    { L"Styles", L"H", L"Styles", L"Heading 1, 2 and 3 for titles inside the note, Normal text, or Clear formatting.\nCtrl+Alt+1, 2, 3 / Ctrl+Alt+0; Ctrl+Space clears the formatting.", NOTED_RIBBON_STYLES, KIND_LARGE, F_GLYPH | F_BOLD | F_DROPDOWN },
 };
 
 static const RibbonItem draw_items[] = {
@@ -226,8 +232,9 @@ static const RibbonItem draw_items[] = {
     { L"Shapes on the note", E_SQUARE, L"Box", L"Drag on the note to draw a box.", NOTED_RIBBON_SHAPE_RECT, KIND_LARGE, 0 },
     { L"Shapes on the note", L"\U0001F53A", L"Triangle", L"Drag on the note to draw a triangle.", NOTED_RIBBON_SHAPE_TRIANGLE, KIND_LARGE, 0 },
     { L"Shapes on the note", E_CIRCLE, L"Circle", L"Drag on the note to draw a circle or an oval.", NOTED_RIBBON_SHAPE_CIRCLE, KIND_LARGE, 0 },
+    { L"Shapes on the note", L"1\uFE0F\u20E3", L"Numbered step", L"Click on the note to put a numbered circle: 1, then 2, 3... with each click, to point out the steps of a picture or a list.\nDrag one to move it; Delete removes it and the others close the gap. Esc stops.", NOTED_RIBBON_SHAPE_STEP, KIND_LARGE, 0 },
     { L"Shapes on the note", E_PICTURE, L"Floating picture", L"Put a picture on the note that is not part of the text: move and resize it, and use Behind text or In front to place it under or over the words.", NOTED_RIBBON_SHAPE_PICTURE, KIND_LARGE, 0 },
-    { L"Shapes on the note", L"\U0001F5BC\uFE0F", L"Edit picture", L"Select a floating picture first (Draw > Select, then click it), then open the picture editor:  turn it by any angle, mirror all of it or just an area, pick an area by rectangle or by colour (smart select), make an area see-through.", NOTED_RIBBON_SHAPE_EDIT, KIND_LARGE, 0 },
+    { L"Shapes on the note", L"\U0001F5BC\uFE0F", L"Edit picture", L"Open the selected picture in the Drawing board, to draw on it, crop, turn, mirror or rub out parts of it. Click a picture first, or just double-click it.", NOTED_RIBBON_SHAPE_EDIT, KIND_LARGE, 0 },
     { L"Shapes on the note", E_PALETTE, L"Shape style", L"The colour and thickness of new shapes. If a shape is selected it changes too.", NOTED_RIBBON_SHAPE_COLOR, KIND_LARGE, F_DROPDOWN },
     { L"Arrange", L"\U0001F4D0", L"Wrap text", L"How the text goes with the selected shape or picture: around it (square), following its outline (tight), above and below it, behind it or in front of it.", NOTED_RIBBON_SHAPE_WRAP, KIND_LARGE, F_DROPDOWN },
     { L"Arrange", L"\u2B07\uFE0F", L"Behind text", L"Put the selected shape or floating picture behind the text: the text stays on top of it.", NOTED_RIBBON_SHAPE_BEHIND, KIND_LARGE, 0 },
@@ -238,7 +245,7 @@ static const RibbonItem draw_items[] = {
     { L"Arrange", L"\u2194\uFE0F", L"Fit to note", L"Bring the selected shape or picture inside the width of the note, smaller if it is too wide.", NOTED_RIBBON_SHAPE_FIT, KIND_SMALL, 0 },
     { L"Arrange", L"\u2197\uFE0F", L"Make floating", L"Turn the picture you clicked in the text (an inserted picture, a drawing or an emoji) into a floating picture you can move, resize and wrap text around.", NOTED_RIBBON_SHAPE_FLOAT, KIND_SMALL, 0 },
     { L"Arrange", E_BIN, L"Delete shape", L"Remove the selected shape.  Del", NOTED_RIBBON_SHAPE_DELETE, KIND_SMALL, 0 },
-    { L"Pictures and text", E_PEN, L"Drawing board", L"Open the drawing board: pen, text, eraser, numbered steps and cover-up boxes.\nWhen you insert the drawing, choose how it sits with the text: in line, in front, behind, around or above and below.", NOTED_RIBBON_DRAW_PEN, KIND_LARGE, 0 },
+    { L"Pictures and text", L"\U0001F9D1\U0000200D\U0001F3A8", L"Drawing board", L"Open the drawing board: a white canvas with layers, a pointer to move what you drew, pen, text, eraser, numbered steps, cover-up boxes and area selection.\nWhen you insert the drawing, choose how it sits with the text: in line, in front, behind, around or above and below.", NOTED_RIBBON_DRAW_PEN, KIND_LARGE, 0 },
     { L"Pictures and text", E_CRAYON, L"Marker", L"Highlight the selected text in yellow. With nothing selected, opens the drawing board with the see-through marker.", NOTED_RIBBON_DRAW_MARKER, KIND_LARGE, 0 },
     { L"Pictures and text", E_CAMERA, L"Mark up picture", L"Draw arrows, circles and notes on the picture you copied - for example a screenshot taken with Windows+Shift+S - and put it in the note.", NOTED_RIBBON_DRAW_MARKUP, KIND_LARGE, 0 },
 };

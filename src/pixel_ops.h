@@ -418,6 +418,30 @@ inline void PickPolygon(Doc &d, const std::vector<POINT> &outline, int mode)
 /* Turn the whole picture by any angle (degrees clockwise). The corners it uncovers are see-through. */
 inline bool Rotate(Doc &d, double degrees)
 {
+    {
+        /* a quarter, half or three-quarter turn moves pixels without resampling: nothing gets soft or lost */
+        double q = degrees / 90.0;
+        if (fabs(q - floor(q + 0.5)) < 1e-9) {
+            int n = (int)(((long long)floor(q + 0.5) % 4 + 4) % 4);
+            if (n == 0) {
+                d.sel.assign(d.px.size(), 0);
+                return true;
+            }
+            int nw = n == 2 ? d.w : d.h, nh = n == 2 ? d.h : d.w;
+            std::vector<uint32_t> out((size_t)nw * nh);
+            for (int y = 0; y < d.h; ++y)
+                for (int x = 0; x < d.w; ++x) {
+                    int nx = n == 1 ? d.h - 1 - y : n == 2 ? d.w - 1 - x : y;
+                    int ny = n == 1 ? x : n == 2 ? d.h - 1 - y : d.w - 1 - x;
+                    out[(size_t)ny * nw + nx] = d.px[(size_t)y * d.w + x];
+                }
+            d.w = nw;
+            d.h = nh;
+            d.px.swap(out);
+            d.sel.assign((size_t)nw * nh, 0);
+            return true;
+        }
+    }
     double a = degrees * 3.14159265358979323846 / 180.0;
     double c = fabs(cos(a)), s = fabs(sin(a));
     /* (minus a hair: a quarter turn must not gain a row of see-through pixels from rounding) */

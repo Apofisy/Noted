@@ -32,6 +32,8 @@
 #include <wchar.h>
 #include <wctype.h>
 #include "excel_paste.h"
+#include "tables.h"
+#include "onenote.h"
 #include "links.h"
 #include "notes_file.h"
 #include <shlwapi.h>
@@ -161,6 +163,14 @@ enum {
     IDM_ALIGN_CENTER,
     IDM_ALIGN_RIGHT,
     IDM_BULLETS,
+    IDM_NUMBERED,     /* 1. 2. 3. list */
+    IDM_INDENT,
+    IDM_OUTDENT,
+    IDM_STYLE_NORMAL, /* the paragraph styles, in this order */
+    IDM_STYLE_H1,
+    IDM_STYLE_H2,
+    IDM_STYLE_H3,
+    IDM_CLEAR_FORMAT,
     IDM_TEXT_NONE = 1639,
     IDM_TEXT_BLACK = 1640,
     IDM_TEXT_RED,
@@ -211,7 +221,32 @@ enum {
     IDM_VIEW_LIST,
     IDM_PIN_NOTE,
     IDM_WIKI_WRAP = 2110,
-    IDM_HISTORY = 2120
+    IDM_HISTORY = 2120,
+    IDM_FIND_IN_NOTE = 2130, /* Ctrl+F in a note's text: find in that note (elsewhere: the search box) */
+    IDM_REPLACE_IN_NOTE,     /* Ctrl+H */
+    IDM_PRINT_NOTE,          /* Ctrl+P */
+    IDM_INSERT_TABLE,
+    IDM_TABLE_ROW_ABOVE,     /* the table the cursor is in (tables.c) */
+    IDM_TABLE_ROW_BELOW,
+    IDM_TABLE_COL_LEFT,
+    IDM_TABLE_COL_RIGHT,
+    IDM_TABLE_DELETE_ROW,
+    IDM_TABLE_DELETE_COL,
+    IDM_TABLE_DELETE,
+    IDM_TABLE_SELECT,
+    IDM_TABLE_COPY,
+    IDM_TABLE_SAVE_XLSX,
+    IDM_TABLE_SAVE_CSV,
+    IDM_TABLE_IMPORT,
+    IDM_IMPORT_ONENOTE,      /* File > Import from OneNote */
+    IDM_LIST_123,            /* the kinds of numbered list, in the order of LIST_123... */
+    IDM_LIST_123_PAREN,
+    IDM_LIST_ABC,
+    IDM_LIST_ABC_PAREN,
+    IDM_LIST_ABC_UPPER,
+    IDM_LIST_ROMAN,
+    IDM_LIST_ROMAN_UPPER,
+    IDM_LIST_OFF
 };
 
 #define IDM_EMOJI_PICKER 1718 /* opens the emoji picker */
@@ -375,8 +410,20 @@ static void OpenEmojiPicker(Note *note, HWND editor);
 static void ShapesChanged(Note *note);
 static void EnsureRoomForShapes(Note *note, HWND editor);
 static void OpenCodeDialog(Note *note, HWND editor);
+static void ApplyParagraphStyle(HWND editor, UINT command);
+static void ClearTextFormatting(HWND editor);
+static LONG BodyTextSize(void);
+static void IndentParagraphs(HWND editor, BOOL more);
+static void ToggleNumberedList(HWND editor);
+static void OpenFindInNote(HWND editor, BOOL replace);
+static void PrintNoteEditor(HWND owner, HWND editor, const WCHAR *title);
+static void InsertTableAt(HWND editor, int columns, int rows);
+static void FindEditorChanged(HWND editor);
+static BOOL AppendTableCommands(HMENU menu, HWND editor);
+static BOOL RunTableCommand(HWND window, HWND editor, UINT command);
 static void ShapesFilePath(WCHAR *path, size_t capacity);
 static BOOL ShowPictureContextMenu(Note *note, HWND editor, POINT screen);
+static BOOL PictureDoubleClick(Note *note, HWND editor, LPARAM lparam);
 static BOOL GetBackupFolder(WCHAR *path, size_t capacity);
 static int g_code_language; /* the language last chosen in the code window */
 static BOOL SaveAllNotes(HWND owner, BOOL report_error);
@@ -434,6 +481,12 @@ static void ApplyNoteOpacity(Note *note);
 static void ToggleChecklistItem(Note *note, LONG index);
 static void ToggleChecklistItemOn(HWND editor, LONG index);
 static void ToggleChecklistLinesOn(HWND editor);
+/* lists (see "Lists" further down) */
+enum { LIST_OFF, LIST_BULLET, LIST_123, LIST_123_PAREN, LIST_ABC, LIST_ABC_PAREN, LIST_ABC_UPPER, LIST_ROMAN,
+       LIST_ROMAN_UPPER };
+static BOOL IsNumbered(WORD numbering);
+static int ListKindOf(const PARAFORMAT2 *paragraph);
+static void AppendListKinds(HMENU menu, int current);
 static WCHAR CharAt(HWND editor, LONG index);
 static BOOL IsDarkColor(COLORREF color);
 static BOOL NoteExists(const Note *wanted);
@@ -470,6 +523,10 @@ static void DestroyAppIcons(void);
 static BOOL AddTrayIcon(HWND window);
 static void RemoveTrayIcon(HWND window);
 static void ShowManagerFromTray(void);
+static void NotePreview(const Note *note, WCHAR *text, size_t capacity);
+static void NoteShownTitle(const Note *note, WCHAR *text, size_t capacity);
+static Note *RibbonTextNote(void);
+static HWND RibbonTextEditor(void);
 static void KeepNotesUp(BOOL manager_minimized);
 static void ShowTrayContextMenu(HWND window);
 
@@ -692,9 +749,11 @@ static HMENU CreateMenuBar(BOOL is_note)
     AppendMenuW(file, MF_STRING, IDM_SAVE, L"&Save now\tCtrl+S");
     AppendMenuW(file, MF_SEPARATOR, 0, NULL);
     AppendMenuW(file, MF_STRING, IDM_IMPORT_NOTE, L"&Import note...");
+    AppendMenuW(file, MF_STRING, IDM_IMPORT_ONENOTE, L"Import from &OneNote...");
     if (is_note) {
         AppendMenuW(file, MF_STRING, IDM_EXPORT_NOTE, L"E&xport note...");
         AppendMenuW(file, MF_STRING, IDM_EMAIL_NOTE, L"Send as &email draft...");
+        AppendMenuW(file, MF_STRING, IDM_PRINT_NOTE, L"&Print...\tCtrl+P");
         AppendMenuW(file, MF_SEPARATOR, 0, NULL);
         AppendMenuW(file, MF_STRING, IDM_CLOSE_NOTE, L"&Close note");
     }
@@ -708,12 +767,17 @@ static HMENU CreateMenuBar(BOOL is_note)
     AppendMenuW(edit, MF_STRING, IDM_COPY, L"&Copy\tCtrl+C");
     AppendMenuW(edit, MF_STRING, IDM_PASTE, L"&Paste\tCtrl+V");
     AppendMenuW(edit, MF_STRING, IDM_SELECT_ALL, L"&Select all\tCtrl+A");
+    if (is_note) {
+        AppendMenuW(edit, MF_STRING, IDM_FIND_IN_NOTE, L"&Find...\tCtrl+F");
+        AppendMenuW(edit, MF_STRING, IDM_REPLACE_IN_NOTE, L"R&eplace...\tCtrl+H");
+    }
     AppendMenuW(edit, MF_SEPARATOR, 0, NULL);
     AppendMenuW(edit, MF_STRING, IDM_CHECKLIST, L"Check&list item\tCtrl+L");
     AppendMenuW(edit, MF_STRING, IDM_CODE_BLOCK, L"&Code...");
     AppendMenuW(edit, MF_STRING, IDM_INSERT_SEPARATOR,
                 L"Insert &separator");
     AppendMenuW(edit, MF_STRING, IDM_EMOJI_PICKER, L"&Emoji...");
+    if (is_note) AppendMenuW(edit, MF_STRING, IDM_INSERT_TABLE, L"&Table...");
 
     for (int i = 0; i < 7; ++i) {
         WCHAR label[24];
@@ -1068,7 +1132,31 @@ static HMENU CreateEditorContextMenu(Note *note)
     AppendMenuW(paragraphs, MF_STRING |
                 ((paragraph.wNumbering == PFN_BULLET) ? MF_CHECKED : MF_UNCHECKED),
                 IDM_BULLETS, L"&Bulleted list");
+    HMENU numbered_kinds = CreatePopupMenu();
+    if (numbered_kinds) {
+        AppendListKinds(numbered_kinds, ListKindOf(&paragraph));
+        AppendMenuW(paragraphs, MF_POPUP | (IsNumbered(paragraph.wNumbering) ? MF_CHECKED : 0),
+                    (UINT_PTR)numbered_kinds, L"&Numbered list (1. 2. 3. / a. b. c.)");
+    }
+    AppendMenuW(paragraphs, MF_STRING, IDM_INDENT, L"&Indent\tTab");
+    AppendMenuW(paragraphs, MF_STRING | (paragraph.dxStartIndent > 0 ? 0 : MF_GRAYED), IDM_OUTDENT,
+                L"&Outdent\tShift+Tab");
+    AppendMenuW(paragraphs, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(paragraphs, MF_STRING, IDM_STYLE_H1, L"Heading &1\tCtrl+Alt+1");
+    AppendMenuW(paragraphs, MF_STRING, IDM_STYLE_H2, L"Heading &2\tCtrl+Alt+2");
+    AppendMenuW(paragraphs, MF_STRING, IDM_STYLE_H3, L"Heading &3\tCtrl+Alt+3");
+    AppendMenuW(paragraphs, MF_STRING, IDM_STYLE_NORMAL, L"N&ormal text\tCtrl+Alt+0");
+    AppendMenuW(paragraphs, MF_STRING, IDM_CLEAR_FORMAT, L"Clear &formatting\tCtrl+Space");
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)paragraphs, L"&Paragraph");
+    HMENU table_menu = CreatePopupMenu();
+    if (table_menu) {
+        if (AppendTableCommands(table_menu, note->editor)) {
+            AppendMenuW(menu, MF_POPUP, (UINT_PTR)table_menu, L"&Table");
+        } else {
+            DestroyMenu(table_menu);
+            AppendMenuW(menu, MF_STRING, IDM_TABLE_IMPORT, L"Insert a table from an Excel or CSV file...");
+        }
+    }
 
     CHARRANGE selection;
     SendMessageW(note->editor, EM_EXGETSEL, 0, (LPARAM)&selection);
@@ -1099,6 +1187,7 @@ static void AddNoteToList(Note *note)
 
 static void RemoveNoteFromList(Note *note)
 {
+    if (!note) return;
     Note **cursor = &g_notes;
     while (*cursor && *cursor != note) {
         cursor = &(*cursor)->next;
@@ -1322,15 +1411,19 @@ static void SetNoteWindowTitle(Note *note)
      * itself, e.g. "(alarm clock) Tomorrow 09:00 - Noted - Call vendor". */
     WCHAR caption[MAX_NOTE_TITLE_CHARS + 96];
     WCHAR when[80] = L"";
+    WCHAR shown[MAX_NOTE_TITLE_CHARS + 8];
+    NoteShownTitle(note, shown, _countof(shown)); /* no title yet: its first line, as in the list */
     FormatAlarmFriendly(note, when, _countof(when));
     if (when[0]) {
         swprintf_s(caption, _countof(caption), L"\x23F0 %s - Noted - %s", when,
-                   note->title);
+                   shown);
     } else {
         swprintf_s(caption, _countof(caption), L"%sNoted - %s",
-                   note->locked ? L"\U0001F512 " : L"", note->title);
+                   note->locked ? L"\U0001F512 " : L"", shown);
     }
-    SetWindowTextW(note->window, caption);
+    WCHAR current[MAX_NOTE_TITLE_CHARS + 96] = L"";
+    GetWindowTextW(note->window, current, (int)_countof(current));
+    if (wcscmp(current, caption) != 0) SetWindowTextW(note->window, caption);
 }
 
 static void RenameNote(Note *note, HWND owner)
@@ -3558,6 +3651,35 @@ static void NotePreview(const Note *note, WCHAR *text, size_t capacity)
     }
 }
 
+/* The name to show for a note: its title, or its first line while it has no real title ("Untitled note" when
+ * it is empty too). */
+static void NoteShownTitle(const Note *note, WCHAR *text, size_t capacity)
+{
+    if (note->title[0] && wcscmp(note->title, L"Untitled note") != 0) {
+        wcscpy_s(text, capacity, note->title);
+        return;
+    }
+    text[0] = L'\0';
+    if (!note->sealed) NotePreview(note, text, capacity);
+    if (!text[0]) wcscpy_s(text, capacity, L"Untitled note");
+}
+
+/* The title box above the page: a note without a real title shows an empty box with its first line as the grey
+ * hint (typing there gives it a real title). */
+static void ShowPaneTitle(const Note *note)
+{
+    if (!g_pane_title) return;
+    BOOL untitled = note && !note->sealed && (!note->title[0] || wcscmp(note->title, L"Untitled note") == 0);
+    WCHAR hint[MAX_NOTE_TITLE_CHARS + 8] = L"Untitled note";
+    if (untitled) NoteShownTitle(note, hint, _countof(hint));
+    SendMessageW(g_pane_title, 0x1501 /* EM_SETCUEBANNER */, TRUE, (LPARAM)hint);
+    /* a note in the Trash can't be edited: its box is greyed, where a hint would not show */
+    const WCHAR *text = !note ? L"" : untitled ? (note->trashed_day ? hint : L"") : note->title;
+    WCHAR current[MAX_NOTE_TITLE_CHARS] = L"";
+    GetWindowTextW(g_pane_title, current, (int)_countof(current));
+    if (wcscmp(current, text) != 0) SetWindowTextW(g_pane_title, text);
+}
+
 /* How a note is named in the tree: its title, or its first line when it has
  * no real title. */
 static void NoteTreeLabel(const Note *note, WCHAR *text, size_t capacity)
@@ -4027,6 +4149,13 @@ static void FlushPaneToNote(void)
         return;
     }
     free(rtf.data);
+    if (!g_pane_note->title[0] || wcscmp(g_pane_note->title, L"Untitled note") == 0) {
+        /* no title yet: the hint above the page and the window's caption follow its first line */
+        g_pane_syncing = TRUE;
+        ShowPaneTitle(g_pane_note);
+        g_pane_syncing = FALSE;
+        SetNoteWindowTitle(g_pane_note);
+    }
 }
 
 static void EnablePane(BOOL enabled)
@@ -4461,7 +4590,7 @@ static void LoadNoteIntoPane(Note *note, BOOL force)
             SetWindowTextW(g_pane_editor, L"");
         }
         free(rtf.data);
-        SetWindowTextW(g_pane_title, note->title);
+        ShowPaneTitle(note);
         SendMessageW(g_pane_editor, EM_SETBKGNDCOLOR, FALSE, note->color);
         ApplyToneTo(g_pane_editor, note->color);
         SpellSetLiveChecking(g_pane_editor, g_live_spell,
@@ -6331,6 +6460,93 @@ static LRESULT ClipboardWithLinks(Note *note, HWND editor, UINT message, WPARAM 
     return done;
 }
 
+/* TRUE when the cursor is inside a table (Tab then moves between its cells, as the control does itself). */
+static BOOL CaretInTable(HWND editor)
+{
+    PARAFORMAT2 paragraph = { 0 };
+    paragraph.cbSize = sizeof(paragraph);
+    SendMessageW(editor, EM_GETPARAFORMAT, 0, (LPARAM)&paragraph);
+    return (paragraph.dwMask & PFM_TABLE) && (paragraph.wEffects & PFE_TABLE);
+}
+
+/* The formatting keys of a note's text, the same as in OneNote and Word:
+ *   Tab / Shift+Tab on a list item (or several selected lines)  indent / outdent
+ *   Alt+Shift+Right / Left                                       indent / outdent
+ *   Ctrl+Alt+1, 2, 3 / Ctrl+Alt+0                                Heading 1-3 / Normal text
+ *   Ctrl+.  Ctrl+/                                               bulleted / numbered list
+ *   Ctrl+Space                                                   clear formatting
+ * Returns 1 when the key changed the text's formatting (the caller marks the note as changed), 2 for the
+ * character a used key would have typed, 0 otherwise. */
+static BOOL g_format_key_swallow_char;
+static BOOL AutoListOnSpace(HWND editor);
+static BOOL ListEnter(HWND editor);
+static BOOL ListBackspace(HWND editor);
+static void ToggleListKind(HWND editor, int kind);
+static int EditorFormatKey(HWND editor, UINT message, WPARAM wparam)
+{
+    if (message == WM_CHAR || message == WM_SYSCHAR) {
+        if (g_format_key_swallow_char) {
+            g_format_key_swallow_char = FALSE;
+            return wparam == L'\t' || wparam == L' ' || wparam < 32 || wparam == L'.' || wparam == L'/' ? 2 : FALSE;
+        }
+        if (message == WM_CHAR && wparam == L' ' && AutoListOnSpace(editor)) return 1;
+        return FALSE;
+    }
+    if (message != WM_KEYDOWN && message != WM_SYSKEYDOWN) return FALSE;
+    g_format_key_swallow_char = FALSE;
+    BOOL ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0, alt = (GetKeyState(VK_MENU) & 0x8000) != 0,
+         shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    if (message == WM_KEYDOWN && !ctrl && !alt && !shift && wparam == VK_RETURN && ListEnter(editor)) {
+        g_format_key_swallow_char = TRUE;
+        return 1;
+    }
+    if (message == WM_KEYDOWN && !ctrl && !alt && !shift && wparam == VK_BACK && ListBackspace(editor)) {
+        g_format_key_swallow_char = TRUE;
+        return 1;
+    }
+    if (wparam == VK_TAB && !ctrl && !alt) {
+        if (CaretInTable(editor)) return FALSE;
+        PARAFORMAT2 paragraph = { 0 };
+        paragraph.cbSize = sizeof(paragraph);
+        SendMessageW(editor, EM_GETPARAFORMAT, 0, (LPARAM)&paragraph);
+        CHARRANGE selection;
+        SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+        BOOL several = SendMessageW(editor, EM_EXLINEFROMCHAR, 0, selection.cpMin) !=
+                       SendMessageW(editor, EM_EXLINEFROMCHAR, 0, selection.cpMax);
+        BOOL list = paragraph.wNumbering != 0;
+        if (!list && !several && !(shift && paragraph.dxStartIndent > 0)) return FALSE; /* a plain Tab */
+        IndentParagraphs(editor, !shift);
+        g_format_key_swallow_char = TRUE;
+        return TRUE;
+    }
+    if (alt && shift && !ctrl && (wparam == VK_RIGHT || wparam == VK_LEFT)) {
+        IndentParagraphs(editor, wparam == VK_RIGHT);
+        return TRUE;
+    }
+    if (ctrl && alt && !shift && (wparam == '0' || wparam == '1' || wparam == '2' || wparam == '3')) {
+        ApplyParagraphStyle(editor, wparam == '0' ? IDM_STYLE_NORMAL : wparam == '1' ? IDM_STYLE_H1
+                                    : wparam == '2' ? IDM_STYLE_H2 : IDM_STYLE_H3);
+        g_format_key_swallow_char = TRUE;
+        return TRUE;
+    }
+    if (ctrl && !alt && !shift && wparam == VK_SPACE) {
+        ClearTextFormatting(editor);
+        g_format_key_swallow_char = TRUE;
+        return TRUE;
+    }
+    if (ctrl && !alt && !shift && wparam == VK_OEM_PERIOD) {
+        ToggleListKind(editor, LIST_BULLET);
+        g_format_key_swallow_char = TRUE;
+        return TRUE;
+    }
+    if (ctrl && !alt && !shift && wparam == VK_OEM_2) {
+        ToggleNumberedList(editor);
+        g_format_key_swallow_char = TRUE;
+        return TRUE;
+    }
+    return FALSE;
+}
+
 static LRESULT CALLBACK PaneEditorProc(HWND editor, UINT message, WPARAM wparam,
                                        LPARAM lparam, UINT_PTR id,
                                        DWORD_PTR data)
@@ -6340,6 +6556,7 @@ static LRESULT CALLBACK PaneEditorProc(HWND editor, UINT message, WPARAM wparam,
     if (g_pane_note && !g_pane_note->sealed) {
         LRESULT used = 0;
         BOOL changed = FALSE;
+        if (message == WM_LBUTTONDBLCLK && PictureDoubleClick(g_pane_note, editor, lparam)) return 0;
         if (ShapesMessage(editor, &g_pane_note->shapes, message, wparam, lparam, &used, &changed)) {
             if (changed) {
                 ShapesWrapApply(editor, g_pane_note->shapes);
@@ -6361,6 +6578,11 @@ static LRESULT CALLBACK PaneEditorProc(HWND editor, UINT message, WPARAM wparam,
         if (changed && message == WM_TIMER) ShapesChanged(g_pane_note);
     }
     if (WikiEditorMessage(editor, message, wparam)) return 0;
+    if (g_pane_note && !g_pane_note->sealed) {
+        int format_key = EditorFormatKey(editor, message, wparam);
+        if (format_key == 1) MarkPaneEdited();
+        if (format_key) return 0;
+    }
     if (InsertKeyClipboard(editor, message, wparam)) return 0;
     if (message == WM_CHAR && (wparam >= 32 || wparam == L'' || wparam == L'	')) {
         PlainAfterLink(g_pane_note, editor);
@@ -7884,16 +8106,1139 @@ static void ApplyTextColor(Note *note, COLORREF color, BOOL automatic)
     ScheduleSave();
 }
 
+/* Heading 1-3 and Normal text, like the styles of OneNote and Word: the whole paragraph(s) of the selection get
+ * the size and weight; the outline level marks them as headings. */
+/* The size ordinary text is typed at in a new note (what Normal text and Clear formatting go back to): the text
+ * box's own starting size, which follows Windows' message font (9.75 pt as Windows ships). Asked once, from a
+ * fresh text box: a note's own box no longer knows it once text has been loaded into it. */
+static LONG BodyTextSize(void)
+{
+    static LONG size;
+    if (!size) {
+        HWND probe = CreateWindowExW(0, L"RICHEDIT50W", L"", WS_POPUP | ES_MULTILINE, 0, 0, 10, 10, NULL, NULL,
+                                     g_instance, NULL);
+        CHARFORMAT2W format = { 0 };
+        format.cbSize = sizeof(format);
+        if (probe) {
+            SendMessageW(probe, EM_GETCHARFORMAT, SCF_DEFAULT, (LPARAM)&format);
+            DestroyWindow(probe);
+        }
+        size = format.yHeight >= 120 && format.yHeight <= 600 ? (format.yHeight + 5) / 10 * 10 : 200;
+    }
+    return size;
+}
+
+static void ApplyParagraphStyle(HWND editor, UINT command)
+{
+    CHARRANGE keep;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&keep);
+    LONG first_line = (LONG)SendMessageW(editor, EM_EXLINEFROMCHAR, 0, keep.cpMin);
+    LONG last_line = (LONG)SendMessageW(editor, EM_EXLINEFROMCHAR, 0, keep.cpMax > keep.cpMin ? keep.cpMax - 1 : keep.cpMax);
+    LONG start = (LONG)SendMessageW(editor, EM_LINEINDEX, (WPARAM)first_line, 0);
+    LONG end = (LONG)SendMessageW(editor, EM_LINEINDEX, (WPARAM)last_line, 0);
+    end += (LONG)SendMessageW(editor, EM_LINELENGTH, (WPARAM)end, 0);
+    /* a line of a wrapped paragraph: go out to the paragraph's own ends */
+    WCHAR glyph = 0;
+    TEXTRANGEW one = { { 0, 0 }, NULL };
+    WCHAR buffer[2];
+    for (one.lpstrText = buffer; start > 0; --start) {
+        one.chrg.cpMin = start - 1;
+        one.chrg.cpMax = start;
+        if (SendMessageW(editor, EM_GETTEXTRANGE, 0, (LPARAM)&one) != 1) break;
+        glyph = buffer[0];
+        if (glyph == L'\r' || glyph == L'\n' || glyph == L'\v') break;
+    }
+    LONG total = (LONG)SendMessageW(editor, WM_GETTEXTLENGTH, 0, 0);
+    for (; end < total; ++end) {
+        one.chrg.cpMin = end;
+        one.chrg.cpMax = end + 1;
+        if (SendMessageW(editor, EM_GETTEXTRANGE, 0, (LPARAM)&one) != 1) break;
+        if (buffer[0] == L'\r' || buffer[0] == L'\n' || buffer[0] == L'\v') break;
+    }
+    int level = command == IDM_STYLE_H1 ? 1 : command == IDM_STYLE_H2 ? 2 : command == IDM_STYLE_H3 ? 3 : 0;
+    const LONG sizes[] = { BodyTextSize(), 400, 320, 260 };
+    static const WORD before[] = { 0, 240, 180, 120 };
+    CHARRANGE paragraph = { start, end };
+    SendMessageW(editor, EM_HIDESELECTION, TRUE, 0);
+    SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&paragraph);
+    CHARFORMAT2W format = { 0 };
+    format.cbSize = sizeof(format);
+    format.dwMask = CFM_SIZE | CFM_BOLD;
+    format.yHeight = sizes[level];
+    format.dwEffects = level ? CFE_BOLD : 0;
+    SendMessageW(editor, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
+    PARAFORMAT2 para = { 0 };
+    para.cbSize = sizeof(para);
+    para.dwMask = PFM_SPACEBEFORE | PFM_SPACEAFTER | PFM_OUTLINELEVEL;
+    para.dySpaceBefore = before[level];
+    para.dySpaceAfter = level ? 60 : 0;
+    para.bOutlineLevel = (BYTE)(level ? (level - 1) * 2 : 1); /* even = heading level, 1 = body text */
+    SendMessageW(editor, EM_SETPARAFORMAT, 0, (LPARAM)&para);
+    if (keep.cpMin == keep.cpMax) { /* only the cursor: it stays where it was, and typing goes on in the new style */
+        keep.cpMin = keep.cpMax = keep.cpMin < start ? start : keep.cpMin;
+    }
+    SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&keep);
+    if (keep.cpMin == keep.cpMax) SendMessageW(editor, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
+    SendMessageW(editor, EM_HIDESELECTION, FALSE, 0);
+}
+
+/* Takes the look off the selected text: no bold, italic, underline, strike, colour or highlight, the normal font
+ * and size (links keep working: their own formatting is put back when the note is next checked for links). */
+static void ClearTextFormatting(HWND editor)
+{
+    CHARFORMAT2W format = { 0 };
+    format.cbSize = sizeof(format);
+    format.dwMask = CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_COLOR | CFM_BACKCOLOR | CFM_SIZE |
+                    CFM_FACE | CFM_SUPERSCRIPT;
+    format.dwEffects = CFE_AUTOCOLOR | CFE_AUTOBACKCOLOR;
+    format.yHeight = BodyTextSize();
+    wcscpy_s(format.szFaceName, _countof(format.szFaceName), L"Segoe UI");
+    SendMessageW(editor, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
+}
+
+/* ---- Lists ----------------------------------------------------------------------------------------------
+ * Bullets, and numbers counted 1. 2. 3. / 1) 2) 3) / a. b. c. / a) b) c) / A. B. C. / i. ii. iii. / I. II. III.
+ * Every list keeps a gap after its mark and a hanging indent, so a long item wraps under its own text and not
+ * under the number (as in Word and OneNote). Typing "1. ", "a) ", "i. ", "- ", "* " or "[] " at the start of a
+ * line starts the matching list; Enter on an empty item ends it, and so does Backspace at the start of one. */
+
+static BOOL IsNumbered(WORD numbering)
+{
+    return numbering == PFN_ARABIC || numbering == PFN_LCLETTER || numbering == PFN_UCLETTER ||
+           numbering == PFN_LCROMAN || numbering == PFN_UCROMAN;
+}
+
+static int ListKindOf(const PARAFORMAT2 *paragraph)
+{
+    BOOL paren = paragraph->wNumberingStyle == PFNS_PAREN;
+    switch (paragraph->wNumbering) {
+    case PFN_BULLET: return LIST_BULLET;
+    case PFN_ARABIC: return paren ? LIST_123_PAREN : LIST_123;
+    case PFN_LCLETTER: return paren ? LIST_ABC_PAREN : LIST_ABC;
+    case PFN_UCLETTER: return LIST_ABC_UPPER;
+    case PFN_LCROMAN: return LIST_ROMAN;
+    case PFN_UCROMAN: return LIST_ROMAN_UPPER;
+    default: return LIST_OFF;
+    }
+}
+
+/* The room between the mark and the text, in twips: enough for "viii." or "XIV." without crowding. */
+static LONG ListGap(WORD numbering)
+{
+    return numbering == PFN_BULLET ? 360 : numbering == PFN_LCROMAN || numbering == PFN_UCROMAN ? 540 : 420;
+}
+
+/* Puts the kind of list (or none) on the selected paragraphs; start is the first number (0 = 1). */
+static void SetListKind(HWND editor, int kind, WORD start)
+{
+    static const WORD numbering[] = { 0, PFN_BULLET, PFN_ARABIC, PFN_ARABIC, PFN_LCLETTER, PFN_LCLETTER,
+                                      PFN_UCLETTER, PFN_LCROMAN, PFN_UCROMAN };
+    PARAFORMAT2 format = { 0 };
+    format.cbSize = sizeof(format);
+    format.dwMask = PFM_NUMBERING | PFM_NUMBERINGSTYLE | PFM_NUMBERINGSTART | PFM_NUMBERINGTAB | PFM_OFFSET;
+    if (kind <= LIST_OFF || kind > LIST_ROMAN_UPPER) {
+        format.wNumbering = 0;
+        format.dxOffset = 0;
+    } else {
+        format.wNumbering = numbering[kind];
+        format.wNumberingStyle = kind == LIST_123_PAREN || kind == LIST_ABC_PAREN ? PFNS_PAREN : PFNS_PERIOD;
+        format.wNumberingStart = start ? start : 1;
+        format.wNumberingTab = (WORD)ListGap(format.wNumbering);
+        format.dxOffset = ListGap(format.wNumbering);
+    }
+    SendMessageW(editor, EM_SETPARAFORMAT, 0, (LPARAM)&format);
+}
+
+/* The list kind on the menus and keys: the same kind again takes the list off. */
+static void ToggleListKind(HWND editor, int kind)
+{
+    PARAFORMAT2 current = { 0 };
+    current.cbSize = sizeof(current);
+    SendMessageW(editor, EM_GETPARAFORMAT, 0, (LPARAM)&current);
+    SetListKind(editor, ListKindOf(&current) == kind ? LIST_OFF : kind, 1);
+}
+
+/* 1. 2. 3. on the selected lines, or off again. */
+static void ToggleNumberedList(HWND editor)
+{
+    PARAFORMAT2 current = { 0 };
+    current.cbSize = sizeof(current);
+    SendMessageW(editor, EM_GETPARAFORMAT, 0, (LPARAM)&current);
+    SetListKind(editor, IsNumbered(current.wNumbering) ? LIST_OFF : LIST_123, 1);
+}
+
+/* The menu of list kinds (ribbon and right click), with the current kind ticked. */
+static void AppendListKinds(HMENU menu, int current)
+{
+    static const WCHAR *const labels[] = {
+        L"1.  2.  3.\tCtrl+/", L"1)  2)  3)", L"a.  b.  c.", L"a)  b)  c)", L"A.  B.  C.", L"i.  ii.  iii.",
+        L"I.  II.  III.",
+    };
+    for (int i = 0; i < (int)_countof(labels); ++i) {
+        AppendMenuW(menu, MF_STRING | (current == LIST_123 + i ? MF_CHECKED : 0), IDM_LIST_123 + (UINT)i, labels[i]);
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(menu, MF_STRING | (current == LIST_OFF ? MF_GRAYED : 0), IDM_LIST_OFF, L"No list");
+}
+
+/* The start of the paragraph the position is in. */
+static LONG ParagraphStart(HWND editor, LONG position)
+{
+    LONG line = (LONG)SendMessageW(editor, EM_EXLINEFROMCHAR, 0, position);
+    LONG start = (LONG)SendMessageW(editor, EM_LINEINDEX, line, 0);
+    while (start > 0 && line > 0 && CharAt(editor, start - 1) != L'\r') {
+        start = (LONG)SendMessageW(editor, EM_LINEINDEX, --line, 0);
+    }
+    return start < 0 ? 0 : start;
+}
+
+/* One level in: 1. -> a. -> i. -> 1. (and I. -> A. -> 1.), as Word and OneNote count outlines. One level out takes
+ * the kind of the item above at that level, so the outer list carries on as it was. */
+static WORD DeeperNumbering(WORD numbering)
+{
+    switch (numbering) {
+    case PFN_UCROMAN: return PFN_UCLETTER;
+    case PFN_UCLETTER: return PFN_ARABIC;
+    case PFN_ARABIC: return PFN_LCLETTER;
+    case PFN_LCLETTER: return PFN_LCROMAN;
+    default: return PFN_ARABIC;
+    }
+}
+
+static WORD ShallowerNumbering(WORD numbering)
+{
+    switch (numbering) {
+    case PFN_LCROMAN: return PFN_LCLETTER;
+    case PFN_LCLETTER: return PFN_ARABIC;
+    case PFN_UCLETTER: return PFN_UCROMAN;
+    default: return PFN_ARABIC;
+    }
+}
+
+/* The list mark of the nearest paragraph above `before` that sits at `indent` (FALSE when the list ends first). */
+static BOOL ListAbove(HWND editor, LONG before, LONG indent, PARAFORMAT2 *found)
+{
+    CHARRANGE kept;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&kept);
+    BOOL ok = FALSE;
+    LONG position = before;
+    for (int guard = 0; guard < 300 && position > 0; ++guard) {
+        position = ParagraphStart(editor, position - 1);
+        CHARRANGE at = { position, position };
+        SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&at);
+        PARAFORMAT2 paragraph = { 0 };
+        paragraph.cbSize = sizeof(paragraph);
+        SendMessageW(editor, EM_GETPARAFORMAT, 0, (LPARAM)&paragraph);
+        if (!paragraph.wNumbering && paragraph.dxStartIndent <= indent) break;
+        if (paragraph.wNumbering && paragraph.dxStartIndent == indent) {
+            *found = paragraph;
+            ok = TRUE;
+            break;
+        }
+        if (paragraph.dxStartIndent < indent) break;
+    }
+    if (ok) {
+        /* the number shown on it: the control counts on from the first item of an unbroken run of items */
+        WORD base = found->wNumberingStart ? found->wNumberingStart : 1;
+        int run = 1;
+        while (position > 0 && run < 1000) {
+            LONG previous = ParagraphStart(editor, position - 1);
+            CHARRANGE at = { previous, previous };
+            SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&at);
+            PARAFORMAT2 paragraph = { 0 };
+            paragraph.cbSize = sizeof(paragraph);
+            SendMessageW(editor, EM_GETPARAFORMAT, 0, (LPARAM)&paragraph);
+            if (paragraph.wNumbering != found->wNumbering || paragraph.dxStartIndent != indent) break;
+            base = paragraph.wNumberingStart ? paragraph.wNumberingStart : 1;
+            ++run;
+            position = previous;
+        }
+        found->wNumberingStart = (WORD)(base + run - 1); /* now: the number of the item above */
+    }
+    SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&kept);
+    return ok;
+}
+
+/* Indent (more = TRUE) or outdent the selected paragraphs by half an inch; a list item moves a level. */
+static void IndentParagraphs(HWND editor, BOOL more)
+{
+    PARAFORMAT2 current = { 0 };
+    current.cbSize = sizeof(current);
+    SendMessageW(editor, EM_GETPARAFORMAT, 0, (LPARAM)&current);
+    LONG step = 720;
+    if (!more && current.dxStartIndent <= 0) return;
+    PARAFORMAT2 format = { 0 };
+    format.cbSize = sizeof(format);
+    format.dwMask = PFM_OFFSETINDENT;
+    format.dxStartIndent = more ? step : -(current.dxStartIndent < step ? current.dxStartIndent : step);
+    if (IsNumbered(current.wNumbering)) {
+        CHARRANGE selection;
+        SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+        LONG target = current.dxStartIndent + format.dxStartIndent;
+        PARAFORMAT2 above;
+        format.dwMask |= PFM_NUMBERING | PFM_NUMBERINGSTYLE | PFM_NUMBERINGSTART | PFM_NUMBERINGTAB | PFM_OFFSET;
+        if (ListAbove(editor, ParagraphStart(editor, selection.cpMin), target, &above) && IsNumbered(above.wNumbering)) {
+            format.wNumbering = above.wNumbering;
+            format.wNumberingStyle = above.wNumberingStyle;
+            format.wNumberingStart = (WORD)(above.wNumberingStart + 1); /* carries on after it: 1. 2. (a. b.) 3. */
+        } else {
+            format.wNumbering = more ? DeeperNumbering(current.wNumbering) : ShallowerNumbering(current.wNumbering);
+            format.wNumberingStyle = current.wNumberingStyle == PFNS_PAREN ? PFNS_PAREN : PFNS_PERIOD;
+            format.wNumberingStart = 1;
+        }
+        format.wNumberingTab = (WORD)ListGap(format.wNumbering);
+        format.dxOffset = ListGap(format.wNumbering);
+    }
+    SendMessageW(editor, EM_SETPARAFORMAT, 0, (LPARAM)&format);
+}
+
+/* The width of a to-do box and the space after it, in twips: the hanging indent that lines a long to-do's
+ * second line up under its text. */
+static LONG CheckboxIndent(HWND editor, LONG start)
+{
+    POINTL left = { 0, 0 }, right = { 0, 0 };
+    SendMessageW(editor, EM_POSFROMCHAR, (WPARAM)&left, start);
+    SendMessageW(editor, EM_POSFROMCHAR, (WPARAM)&right, start + 2);
+    UINT dpi = GetDpiForWindow(editor);
+    if (!dpi) dpi = 96;
+    LONG pixels = right.y == left.y ? right.x - left.x : 0;
+    return pixels > 0 && pixels < 200 ? MulDiv(pixels, 1440, (int)dpi) : 300;
+}
+
+static void SetParagraphOffset(HWND editor, LONG position, LONG offset)
+{
+    CHARRANGE kept, at = { position, position };
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&kept);
+    SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&at);
+    PARAFORMAT2 format = { 0 };
+    format.cbSize = sizeof(format);
+    format.dwMask = PFM_OFFSET;
+    format.dxOffset = offset;
+    SendMessageW(editor, EM_SETPARAFORMAT, 0, (LPARAM)&format);
+    SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&kept);
+}
+
+/* Space typed after "1." "a)" "iv." "-" "*" "[]" at the start of a plain paragraph: the list starts there. */
+static BOOL AutoListOnSpace(HWND editor)
+{
+    CHARRANGE selection;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+    if (selection.cpMin != selection.cpMax) return FALSE;
+    PARAFORMAT2 paragraph = { 0 };
+    paragraph.cbSize = sizeof(paragraph);
+    SendMessageW(editor, EM_GETPARAFORMAT, 0, (LPARAM)&paragraph);
+    if (paragraph.wNumbering || ((paragraph.dwMask & PFM_TABLE) && (paragraph.wEffects & PFE_TABLE))) return FALSE;
+    LONG start = ParagraphStart(editor, selection.cpMin);
+    LONG length = selection.cpMin - start;
+    if (length < 1 || length > 5) return FALSE;
+    WCHAR typed[8] = L"";
+    TEXTRANGEW range = { { start, selection.cpMin }, typed };
+    if (SendMessageW(editor, EM_GETTEXTRANGE, 0, (LPARAM)&range) != length) return FALSE;
+    int kind = LIST_OFF;
+    WORD first = 1;
+    BOOL todo = FALSE;
+    WCHAR last = typed[length - 1];
+    if (length == 1 && (typed[0] == L'-' || typed[0] == L'*' || typed[0] == 0x2022)) {
+        kind = LIST_BULLET;
+    } else if (wcscmp(typed, L"[]") == 0 || wcscmp(typed, L"[ ]") == 0) {
+        todo = TRUE;
+    } else if (length >= 2 && (last == L'.' || last == L')')) {
+        BOOL paren = last == L')';
+        WCHAR body[8];
+        wcsncpy_s(body, _countof(body), typed, (size_t)length - 1);
+        size_t n = wcslen(body);
+        BOOL digits = TRUE, lower_roman = TRUE, upper_roman = TRUE;
+        for (size_t i = 0; i < n; ++i) {
+            if (!iswdigit(body[i])) digits = FALSE;
+            if (!wcschr(L"ivxl", body[i])) lower_roman = FALSE;
+            if (!wcschr(L"IVXL", body[i])) upper_roman = FALSE;
+        }
+        static const struct { const WCHAR *text; WORD value; } romans[] = {
+            { L"i", 1 }, { L"ii", 2 }, { L"iii", 3 }, { L"iv", 4 }, { L"v", 5 }, { L"vi", 6 }, { L"vii", 7 },
+            { L"viii", 8 }, { L"ix", 9 }, { L"x", 10 },
+        };
+        WORD roman = 0;
+        if (lower_roman || upper_roman) {
+            for (size_t i = 0; i < _countof(romans); ++i) {
+                if (_wcsicmp(body, romans[i].text) == 0) roman = romans[i].value;
+            }
+        }
+        if (digits && n <= 3) {
+            kind = paren ? LIST_123_PAREN : LIST_123;
+            first = (WORD)_wtoi(body);
+            if (!first) return FALSE;
+        } else if (roman && (n > 1 || body[0] == L'i' || body[0] == L'I') && !paren) {
+            /* "i." and "iv." count in roman numbers; "v." and "x." alone are the letters */
+            kind = lower_roman ? LIST_ROMAN : LIST_ROMAN_UPPER;
+            first = roman;
+        } else if (n == 1 && body[0] >= L'a' && body[0] <= L'z') {
+            kind = paren ? LIST_ABC_PAREN : LIST_ABC;
+            first = (WORD)(body[0] - L'a' + 1);
+        } else if (n == 1 && body[0] >= L'A' && body[0] <= L'Z' && !paren) {
+            kind = LIST_ABC_UPPER;
+            first = (WORD)(body[0] - L'A' + 1);
+        }
+    }
+    if (!todo && kind == LIST_OFF) return FALSE;
+    CHARRANGE typed_range = { start, selection.cpMin };
+    SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&typed_range);
+    SendMessageW(editor, EM_REPLACESEL, TRUE, (LPARAM)(todo ? L"\x2610 " : L""));
+    if (todo) {
+        SetParagraphOffset(editor, start, CheckboxIndent(editor, start));
+    } else {
+        SetListKind(editor, kind, first);
+    }
+    return TRUE;
+}
+
+/* Enter on an empty list item or to-do ends the list; Enter in a to-do starts the next one. */
+static BOOL ListEnter(HWND editor)
+{
+    CHARRANGE selection;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+    if (selection.cpMin != selection.cpMax) return FALSE;
+    PARAFORMAT2 paragraph = { 0 };
+    paragraph.cbSize = sizeof(paragraph);
+    SendMessageW(editor, EM_GETPARAFORMAT, 0, (LPARAM)&paragraph);
+    if ((paragraph.dwMask & PFM_TABLE) && (paragraph.wEffects & PFE_TABLE)) return FALSE;
+    LONG start = ParagraphStart(editor, selection.cpMin);
+    WCHAR after = CharAt(editor, selection.cpMin);
+    BOOL at_end = after == L'\r' || after == 0;
+    WCHAR box = CharAt(editor, start);
+    if (box == CHECK_OFF || box == CHECK_ON) {
+        LONG text_start = start + (CharAt(editor, start + 1) == L' ' ? 2 : 1);
+        if (at_end && selection.cpMin <= text_start) {
+            /* an empty to-do: the box goes, the line stays as plain text */
+            CHARRANGE range = { start, text_start };
+            SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&range);
+            SendMessageW(editor, EM_REPLACESEL, TRUE, (LPARAM)L"");
+            SetParagraphOffset(editor, start, 0);
+            return TRUE;
+        }
+        if (selection.cpMin < text_start) return FALSE;
+        SendMessageW(editor, EM_REPLACESEL, TRUE, (LPARAM)L"\r\x2610 ");
+        /* the new to-do is not done yet: no line through it */
+        CHARRANGE fresh;
+        SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&fresh);
+        CHARRANGE box_range = { fresh.cpMin - 2, fresh.cpMin };
+        SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&box_range);
+        CHARFORMAT2W plain = { 0 };
+        plain.cbSize = sizeof(plain);
+        plain.dwMask = CFM_STRIKEOUT;
+        SendMessageW(editor, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&plain);
+        SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&fresh);
+        SendMessageW(editor, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&plain);
+        return TRUE;
+    }
+    if (paragraph.wNumbering && at_end && selection.cpMin == start) {
+        if (paragraph.dxStartIndent > 0) IndentParagraphs(editor, FALSE); /* a level out first, as in Word */
+        else SetListKind(editor, LIST_OFF, 0);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* Backspace at the very start of a list item takes its number or bullet off (the text stays). */
+static BOOL ListBackspace(HWND editor)
+{
+    CHARRANGE selection;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+    if (selection.cpMin != selection.cpMax) return FALSE;
+    PARAFORMAT2 paragraph = { 0 };
+    paragraph.cbSize = sizeof(paragraph);
+    SendMessageW(editor, EM_GETPARAFORMAT, 0, (LPARAM)&paragraph);
+    if (!paragraph.wNumbering || ParagraphStart(editor, selection.cpMin) != selection.cpMin) return FALSE;
+    SetListKind(editor, LIST_OFF, 0);
+    return TRUE;
+}
+
+/* The note text the keyboard is in: the notebook page or a note on the desktop (NULL if neither). */
+static HWND FocusedNoteEditor(Note **owner)
+{
+    HWND focus = GetFocus();
+    *owner = NULL;
+    if (!focus) return NULL;
+    if (focus == g_pane_editor && g_pane_note && NoteExists(g_pane_note)) {
+        *owner = g_pane_note;
+        return focus;
+    }
+    for (Note *note = g_notes; note; note = note->next) {
+        if (note->editor == focus) {
+            *owner = note;
+            return focus;
+        }
+    }
+    return NULL;
+}
+
+/* ---- Tables ----------------------------------------------------------------
+ * A table as wide as the note, with thin grey borders. Tab and Shift+Tab move between the cells, Tab in the
+ * last cell adds a row (the control does both). */
+static void InsertTableAt(HWND editor, int columns, int rows)
+{
+    if (columns < 1 || rows < 1 || columns > 20 || rows > 60) return;
+    RECT room;
+    GetClientRect(editor, &room);
+    UINT dpi = GetDpiForWindow(editor);
+    if (!dpi) dpi = 96;
+    LONG width_twips = (LONG)((room.right - room.left - 48) * 1440LL / dpi);
+    if (width_twips < columns * 600) width_twips = columns * 600;
+    TABLEROWPARMS row = { 0 };
+    row.cbRow = (BYTE)sizeof(row);
+    row.cbCell = (BYTE)sizeof(TABLECELLPARMS);
+    row.cCell = (BYTE)columns;
+    row.cRow = (BYTE)rows;
+    row.dxCellMargin = 80;
+    row.dyHeight = 0;
+    row.cpStartRow = -1;
+    row.fIdentCells = 1;
+    TABLECELLPARMS cell = { 0 };
+    cell.dxWidth = width_twips / columns;
+    cell.dxBrdrLeft = cell.dyBrdrTop = cell.dxBrdrRight = cell.dyBrdrBottom = 15;
+    cell.crBrdrLeft = cell.crBrdrTop = cell.crBrdrRight = cell.crBrdrBottom = RGB(150, 150, 150);
+    cell.crBackPat = cell.crForePat = (COLORREF)-9999997; /* tomAutoColor: no shading, the note's own colour shows */
+    /* a table must start on a line of its own */
+    CHARRANGE selection;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+    LONG line = (LONG)SendMessageW(editor, EM_EXLINEFROMCHAR, 0, selection.cpMin);
+    LONG line_start = (LONG)SendMessageW(editor, EM_LINEINDEX, (WPARAM)line, 0);
+    if (selection.cpMin != line_start) SendMessageW(editor, EM_REPLACESEL, TRUE, (LPARAM)L"\r");
+    LRESULT result = SendMessageW(editor, EM_INSERTTABLE, (WPARAM)&row, (LPARAM)&cell);
+    if (result != S_OK) {
+        MessageBoxW(GetAncestor(editor, GA_ROOT), L"Noted could not put a table here (tables need Windows 8 or later).",
+                    APP_TITLE, MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    /* the cursor goes into the first cell */
+    CHARRANGE first;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&first);
+    LONG start = selection.cpMin != line_start ? selection.cpMin + 1 : selection.cpMin;
+    first.cpMin = first.cpMax = start + 2; /* past the row's start marks */
+    SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&first);
+    while (first.cpMin > start && !CaretInTable(editor)) {
+        --first.cpMin;
+        first.cpMax = first.cpMin;
+        SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&first);
+    }
+}
+
+/* Insert > Table: pick the size. */
+static void ShowTableMenu(HWND window, HWND editor, BOOL at_cursor)
+{
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    static const int sizes[][2] = { { 2, 2 }, { 2, 3 }, { 3, 3 }, { 3, 5 }, { 4, 4 }, { 4, 6 }, { 5, 5 }, { 6, 8 } };
+    for (int i = 0; i < (int)_countof(sizes); ++i) {
+        WCHAR label[48];
+        swprintf_s(label, _countof(label), L"%d columns \x00D7 %d rows", sizes[i][0], sizes[i][1]);
+        AppendMenuW(menu, MF_STRING, 1 + i, label);
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(menu, MF_STRING, 100, L"Other size\x2026");
+    AppendMenuW(menu, MF_STRING, IDM_TABLE_IMPORT, L"From an Excel or CSV file\x2026");
+    HMENU tools = CreatePopupMenu();
+    if (tools && AppendTableCommands(tools, editor)) {
+        AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(menu, MF_POPUP, (UINT_PTR)tools, L"This table");
+    } else if (tools) {
+        DestroyMenu(tools);
+    }
+    POINT at = { 0, 0 };
+    if (at_cursor) GetCursorPos(&at);
+    else NotedMainMenuGetAnchor(g_main_menu, &at);
+    SetForegroundWindow(window);
+    UINT pick = (UINT)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, at.x, at.y, 0, window, NULL);
+    DestroyMenu(menu);
+    int columns = 0, rows = 0;
+    if (pick >= IDM_TABLE_ROW_ABOVE && pick <= IDM_TABLE_IMPORT) {
+        RunTableCommand(window, editor, pick);
+        return;
+    }
+    if (pick >= 1 && pick <= _countof(sizes)) {
+        columns = sizes[pick - 1][0];
+        rows = sizes[pick - 1][1];
+    } else if (pick == 100) {
+        WCHAR text[32] = L"3 x 4";
+        if (!PromptForText(window, L"Table size: columns x rows (for example 3 x 4)", text, _countof(text))) return;
+        if (swscanf_s(text, L"%d %*[xX\x00D7*,] %d", &columns, &rows) != 2 &&
+            swscanf_s(text, L"%d%*[^0-9]%d", &columns, &rows) != 2) {
+            MessageBoxW(window, L"Type two numbers, for example 3 x 4.", APP_TITLE, MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        if (columns < 1 || columns > 20 || rows < 1 || rows > 60) {
+            MessageBoxW(window, L"A table can have 1 to 20 columns and 1 to 60 rows.", APP_TITLE,
+                        MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+    } else {
+        return;
+    }
+    SetFocus(editor);
+    InsertTableAt(editor, columns, rows);
+}
+
+/* ---- Find and replace in the open note (Ctrl+F, Ctrl+H) -------------------- */
+static HWND g_find_dialog, g_find_editor;
+static FINDREPLACEW g_find;
+static WCHAR g_find_what[256], g_find_with[256];
+static UINT g_find_message;
+
+static void FindEditorChanged(HWND editor)
+{
+    if (editor == g_pane_editor) {
+        MarkPaneEdited();
+        return;
+    }
+    for (Note *note = g_notes; note; note = note->next) {
+        if (note->editor == editor) {
+            MarkNoteModified(note);
+            break;
+        }
+    }
+    ScheduleSave();
+}
+
+/* ---- Table tools: rows, columns, Excel and CSV (tables.c) ------------------ */
+/* The commands for the table the cursor is in; FALSE (and nothing added) when it is not in one. */
+static BOOL AppendTableCommands(HMENU menu, HWND editor)
+{
+    CHARRANGE selection;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+    int rows = 0, cols = 0;
+    if (!TableAt(editor, selection.cpMin, NULL, NULL, NULL, NULL, &rows, &cols)) return FALSE;
+    AppendMenuW(menu, MF_STRING, IDM_TABLE_ROW_ABOVE, L"Insert row &above");
+    AppendMenuW(menu, MF_STRING, IDM_TABLE_ROW_BELOW, L"Insert row &below");
+    AppendMenuW(menu, MF_STRING | (cols >= 63 ? MF_GRAYED : 0), IDM_TABLE_COL_LEFT, L"Insert column &left");
+    AppendMenuW(menu, MF_STRING | (cols >= 63 ? MF_GRAYED : 0), IDM_TABLE_COL_RIGHT, L"Insert column &right");
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(menu, MF_STRING, IDM_TABLE_DELETE_ROW, L"Delete r&ow");
+    AppendMenuW(menu, MF_STRING, IDM_TABLE_DELETE_COL, L"Delete colu&mn");
+    AppendMenuW(menu, MF_STRING, IDM_TABLE_DELETE, L"&Delete table");
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(menu, MF_STRING, IDM_TABLE_SELECT, L"&Select table");
+    AppendMenuW(menu, MF_STRING, IDM_TABLE_COPY, L"&Copy table (to paste in Excel)");
+    AppendMenuW(menu, MF_STRING, IDM_TABLE_SAVE_XLSX, L"Save as an &Excel file...");
+    AppendMenuW(menu, MF_STRING, IDM_TABLE_SAVE_CSV, L"Save as a CS&V file...");
+    return TRUE;
+}
+
+/* The table put on the clipboard as Excel likes it: tab-separated text and an HTML table. */
+static BOOL CopyTableData(HWND owner, const TableData *table)
+{
+    WCHAR *tsv = TableToTsv(table);
+    char *html = TableToClipboardHtml(table);
+    BOOL ok = FALSE;
+    if (tsv && OpenClipboard(owner)) {
+        EmptyClipboard();
+        size_t bytes = (wcslen(tsv) + 1) * sizeof(WCHAR);
+        HGLOBAL text = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (text) {
+            memcpy(GlobalLock(text), tsv, bytes);
+            GlobalUnlock(text);
+            ok = SetClipboardData(CF_UNICODETEXT, text) != NULL;
+            if (!ok) GlobalFree(text);
+        }
+        UINT html_format = RegisterClipboardFormatW(L"HTML Format");
+        if (html && html_format) {
+            size_t length = strlen(html) + 1;
+            HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE, length);
+            if (data) {
+                memcpy(GlobalLock(data), html, length);
+                GlobalUnlock(data);
+                if (!SetClipboardData(html_format, data)) GlobalFree(data);
+            }
+        }
+        CloseClipboard();
+    }
+    free(tsv);
+    free(html);
+    return ok;
+}
+
+static BOOL AskTableFile(HWND window, BOOL save, BOOL csv, WCHAR *path, size_t capacity)
+{
+    OPENFILENAMEW dialog = { 0 };
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = window;
+    dialog.lpstrFile = path;
+    dialog.nMaxFile = (DWORD)capacity;
+    if (save) {
+        dialog.lpstrFilter = csv ? L"CSV file (*.csv)\0*.csv\0\0" : L"Excel workbook (*.xlsx)\0*.xlsx\0\0";
+        dialog.lpstrDefExt = csv ? L"csv" : L"xlsx";
+        dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        return GetSaveFileNameW(&dialog);
+    }
+    dialog.lpstrFilter = L"Excel and CSV files (*.xlsx;*.csv;*.tsv;*.txt)\0*.xlsx;*.xlsm;*.csv;*.tsv;*.txt\0"
+                         L"All files\0*.*\0\0";
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    return GetOpenFileNameW(&dialog);
+}
+
+/* Insert > Table > From an Excel or CSV file: the sheet becomes a table at the cursor (below the table the
+ * cursor is in, if it is in one). */
+static BOOL ImportTableFile(HWND window, HWND editor)
+{
+    WCHAR path[MAX_PATH * 2] = L"";
+    if (!AskTableFile(window, FALSE, FALSE, path, _countof(path))) return FALSE;
+    TableData table = { 0 };
+    WCHAR *sheets = NULL;
+    WCHAR error[400] = L"";
+    HCURSOR old_cursor = SetCursor(LoadCursorW(NULL, IDC_WAIT));
+    BOOL ok = TableLoadFile(path, 0, &table, &sheets, error, _countof(error));
+    SetCursor(old_cursor);
+    int sheet_count = 0;
+    for (WCHAR *p = sheets; p && *p; ++p) sheet_count += *p == L'\n';
+    if (sheets && sheets[0]) ++sheet_count;
+    if (sheet_count > 1) {
+        /* a workbook with several sheets: which one */
+        HMENU menu = CreatePopupMenu();
+        int index = 0;
+        for (WCHAR *name = sheets, *next; menu && name && *name && index < 60; name = next, ++index) {
+            next = wcschr(name, L'\n');
+            if (next) *next++ = L'\0';
+            AppendMenuW(menu, MF_STRING, 1 + index, name);
+            if (!next) break;
+        }
+        POINT at;
+        GetCursorPos(&at);
+        SetForegroundWindow(window);
+        int pick = menu ? (int)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, at.x, at.y, 0,
+                                              window, NULL)
+                        : 0;
+        if (menu) DestroyMenu(menu);
+        TableFree(&table);
+        ok = pick > 0 && TableLoadFile(path, pick - 1, &table, NULL, error, _countof(error));
+        if (pick <= 0) {
+            free(sheets);
+            return FALSE;
+        }
+    }
+    free(sheets);
+    if (!ok) {
+        MessageBoxW(window, error[0] ? error : L"Noted could not read a table from that file.", APP_TITLE,
+                    MB_OK | MB_ICONINFORMATION);
+        TableFree(&table);
+        return FALSE;
+    }
+    if (table.rows >= 2000 || table.cols >= 63) {
+        MessageBoxW(window, L"The sheet is very large: Noted brings in the first 2,000 rows and 63 columns.",
+                    APP_TITLE, MB_OK | MB_ICONINFORMATION);
+    }
+    CHARRANGE selection;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+    LONG table_end = 0;
+    if (TableAt(editor, selection.cpMin, NULL, &table_end, NULL, NULL, NULL, NULL)) {
+        CHARRANGE after = { table_end, table_end }; /* not inside the table the cursor is in */
+        SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&after);
+    }
+    SetFocus(editor);
+    old_cursor = SetCursor(LoadCursorW(NULL, IDC_WAIT));
+    ok = TableInsertData(editor, &table, table.rows > 1);
+    SetCursor(old_cursor);
+    TableFree(&table);
+    if (!ok) MessageBoxW(window, L"Noted could not put the table into the note.", APP_TITLE, MB_OK | MB_ICONERROR);
+    return ok;
+}
+
+/* Runs a table command on `editor`; TRUE when the note changed (it is marked as changed). */
+static BOOL RunTableCommand(HWND window, HWND editor, UINT command)
+{
+    if (!editor) return FALSE;
+    static const int actions[] = { TABLE_ROW_ABOVE, TABLE_ROW_BELOW, TABLE_COL_LEFT, TABLE_COL_RIGHT,
+                                   TABLE_DELETE_ROW, TABLE_DELETE_COL, TABLE_DELETE, TABLE_SELECT };
+    BOOL changed = FALSE;
+    if (command >= IDM_TABLE_ROW_ABOVE && command <= IDM_TABLE_SELECT) {
+        if (command == IDM_TABLE_DELETE &&
+            MessageBoxW(window, L"Delete this table and everything in it?\n\n(Ctrl+Z brings it back.)", APP_TITLE,
+                        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+            return FALSE;
+        }
+        SetFocus(editor);
+        if (!TableEdit(editor, actions[command - IDM_TABLE_ROW_ABOVE])) {
+            if (command != IDM_TABLE_SELECT) {
+                MessageBoxW(window, L"Noted could not change this table (tables with merged cells or tables inside "
+                                    L"tables can only be changed by typing).", APP_TITLE, MB_OK | MB_ICONINFORMATION);
+            }
+            return FALSE;
+        }
+        changed = command != IDM_TABLE_SELECT;
+    } else if (command == IDM_TABLE_IMPORT) {
+        changed = ImportTableFile(window, editor);
+    } else {
+        CHARRANGE selection;
+        SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+        TableData table = { 0 };
+        if (!TableRead(editor, selection.cpMin, &table)) {
+            MessageBoxW(window, L"Click in a table first.", APP_TITLE, MB_OK | MB_ICONINFORMATION);
+            return FALSE;
+        }
+        if (command == IDM_TABLE_COPY) {
+            if (CopyTableData(window, &table)) ShowStatusMessage(L"\U0001F4CB Table copied: paste it into Excel.");
+        } else {
+            WCHAR path[MAX_PATH * 2] = L"Table";
+            BOOL csv = command == IDM_TABLE_SAVE_CSV;
+            if (AskTableFile(window, TRUE, csv, path, _countof(path))) {
+                WCHAR separator[8] = L",";
+                if (csv) GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SLIST, separator, _countof(separator));
+                BOOL saved = csv ? TableSaveCsv(&table, path, separator[0] == L';' ? L';' : L',')
+                                 : TableSaveXlsx(&table, path, table.rows > 1);
+                if (saved) {
+                    ShowStatusMessage(csv ? L"\U0001F4BE Table saved as a CSV file."
+                                          : L"\U0001F4BE Table saved as an Excel file.");
+                } else {
+                    MessageBoxW(window, L"Noted could not save the table there.", APP_TITLE, MB_OK | MB_ICONERROR);
+                }
+            }
+        }
+        TableFree(&table);
+    }
+    if (changed) FindEditorChanged(editor);
+    return changed;
+}
+
+static BOOL FindInEditor(HWND editor, const WCHAR *what, DWORD flags, BOOL from_start)
+{
+    if (!what[0]) return FALSE;
+    CHARRANGE selection;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+    BOOL down = (flags & FR_DOWN) != 0;
+    DWORD search = (down ? FR_DOWN : 0) | (flags & (FR_MATCHCASE | FR_WHOLEWORD));
+    FINDTEXTEXW find = { { 0, 0 }, what, { 0, 0 } };
+    LONG length = (LONG)SendMessageW(editor, WM_GETTEXTLENGTH, 0, 0);
+    if (from_start) {
+        find.chrg.cpMin = 0;
+        find.chrg.cpMax = -1;
+    } else if (down) {
+        find.chrg.cpMin = selection.cpMax;
+        find.chrg.cpMax = -1;
+    } else {
+        find.chrg.cpMin = selection.cpMin;
+        find.chrg.cpMax = 0;
+    }
+    LRESULT at = SendMessageW(editor, EM_FINDTEXTEXW, search, (LPARAM)&find);
+    if (at < 0 && !from_start) { /* go round: from the other end */
+        find.chrg.cpMin = down ? 0 : length;
+        find.chrg.cpMax = down ? -1 : 0;
+        at = SendMessageW(editor, EM_FINDTEXTEXW, search, (LPARAM)&find);
+    }
+    if (at < 0) return FALSE;
+    SendMessageW(editor, EM_HIDESELECTION, FALSE, 0);
+    SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&find.chrgText);
+    SendMessageW(editor, EM_SCROLLCARET, 0, 0);
+    return TRUE;
+}
+
+static BOOL SelectionMatches(HWND editor, const WCHAR *what, DWORD flags)
+{
+    CHARRANGE selection;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+    LONG length = selection.cpMax - selection.cpMin;
+    if (length <= 0 || length != (LONG)wcslen(what) || length >= 256) return FALSE;
+    WCHAR text[256] = L"";
+    TEXTRANGEW range = { selection, text };
+    SendMessageW(editor, EM_GETTEXTRANGE, 0, (LPARAM)&range);
+    return (flags & FR_MATCHCASE) ? wcscmp(text, what) == 0 : _wcsicmp(text, what) == 0;
+}
+
+static LRESULT CALLBACK FindOwnerProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id,
+                                      DWORD_PTR data)
+{
+    (void)data;
+    if (message != g_find_message || !g_find_message) return DefSubclassProc(window, message, wparam, lparam);
+    FINDREPLACEW *find = (FINDREPLACEW *)lparam;
+    HWND editor = g_find_editor;
+    if (find->Flags & FR_DIALOGTERM) {
+        g_find_dialog = NULL;
+        g_find_editor = NULL;
+        RemoveWindowSubclass(window, FindOwnerProc, id);
+        if (editor && IsWindow(editor)) SetFocus(editor);
+        return 0;
+    }
+    if (!editor || !IsWindow(editor)) return 0;
+    WCHAR message_text[400];
+    if (find->Flags & FR_FINDNEXT) {
+        if (!FindInEditor(editor, g_find_what, find->Flags, FALSE)) {
+            swprintf_s(message_text, _countof(message_text), L"\x201C%s\x201D is not in this note.", g_find_what);
+            MessageBoxW(g_find_dialog, message_text, L"Find", MB_OK | MB_ICONINFORMATION);
+        }
+    } else if (find->Flags & FR_REPLACE) {
+        if (SelectionMatches(editor, g_find_what, find->Flags | FR_DOWN)) {
+            SendMessageW(editor, EM_REPLACESEL, TRUE, (LPARAM)g_find_with);
+            FindEditorChanged(editor);
+        }
+        if (!FindInEditor(editor, g_find_what, find->Flags | FR_DOWN, FALSE)) {
+            swprintf_s(message_text, _countof(message_text), L"No more \x201C%s\x201D in this note.", g_find_what);
+            MessageBoxW(g_find_dialog, message_text, L"Replace", MB_OK | MB_ICONINFORMATION);
+        }
+    } else if (find->Flags & FR_REPLACEALL) {
+        int count = 0;
+        CHARRANGE start = { 0, 0 };
+        SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&start);
+        DWORD search = FR_DOWN | (find->Flags & (FR_MATCHCASE | FR_WHOLEWORD));
+        LONG from = 0;
+        SendMessageW(editor, WM_SETREDRAW, FALSE, 0);
+        for (;;) {
+            FINDTEXTEXW one = { { from, -1 }, g_find_what, { 0, 0 } };
+            if (SendMessageW(editor, EM_FINDTEXTEXW, search, (LPARAM)&one) < 0) break;
+            SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&one.chrgText);
+            SendMessageW(editor, EM_REPLACESEL, TRUE, (LPARAM)g_find_with);
+            from = one.chrgText.cpMin + (LONG)wcslen(g_find_with);
+            if (++count > 100000) break;
+        }
+        SendMessageW(editor, WM_SETREDRAW, TRUE, 0);
+        InvalidateRect(editor, NULL, TRUE);
+        if (count) FindEditorChanged(editor);
+        swprintf_s(message_text, _countof(message_text), count == 1 ? L"Replaced 1 time." : L"Replaced %d times.",
+                   count);
+        if (count == 0) swprintf_s(message_text, _countof(message_text), L"\x201C%s\x201D is not in this note.", g_find_what);
+        MessageBoxW(g_find_dialog, message_text, L"Replace", MB_OK | MB_ICONINFORMATION);
+    }
+    return 0;
+}
+
+static void OpenFindInNote(HWND editor, BOOL replace)
+{
+    if (!editor) return;
+    if (!g_find_message) g_find_message = RegisterWindowMessageW(FINDMSGSTRINGW);
+    if (g_find_dialog) {
+        DestroyWindow(g_find_dialog); /* sends FR_DIALOGTERM: the old one is tidied up */
+        g_find_dialog = NULL;
+    }
+    HWND owner = GetAncestor(editor, GA_ROOT);
+    /* the selected word (or the last search) is what to look for */
+    CHARRANGE selection;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+    if (selection.cpMax > selection.cpMin && selection.cpMax - selection.cpMin < 255) {
+        WCHAR text[256] = L"";
+        TEXTRANGEW range = { selection, text };
+        SendMessageW(editor, EM_GETTEXTRANGE, 0, (LPARAM)&range);
+        if (!wcspbrk(text, L"\r\n\v")) wcscpy_s(g_find_what, _countof(g_find_what), text);
+    } else if (g_search_edit && GetWindowTextLengthW(g_search_edit) > 0) {
+        /* what was searched for in all the notes is what to find in this one */
+        WCHAR text[256] = L"";
+        GetWindowTextW(g_search_edit, text, (int)_countof(text));
+        WCHAR *start = text;
+        while (*start == L' ') ++start;
+        if (*start) wcscpy_s(g_find_what, _countof(g_find_what), start);
+    }
+    ZeroMemory(&g_find, sizeof(g_find));
+    g_find.lStructSize = sizeof(g_find);
+    g_find.hwndOwner = owner;
+    g_find.Flags = FR_DOWN;
+    g_find.lpstrFindWhat = g_find_what;
+    g_find.wFindWhatLen = (WORD)_countof(g_find_what);
+    g_find.lpstrReplaceWith = g_find_with;
+    g_find.wReplaceWithLen = (WORD)_countof(g_find_with);
+    g_find_editor = editor;
+    SetWindowSubclass(owner, FindOwnerProc, 77, 0);
+    g_find_dialog = replace ? ReplaceTextW(&g_find) : FindTextW(&g_find);
+    if (!g_find_dialog) {
+        RemoveWindowSubclass(owner, FindOwnerProc, 77);
+        g_find_editor = NULL;
+    }
+}
+
+/* ---- Printing (Ctrl+P); "Microsoft Print to PDF" makes a PDF of the note ---- */
+static DWORD CALLBACK PrintStreamOut(DWORD_PTR cookie, LPBYTE buffer, LONG count, LONG *done)
+{
+    BYTE **state = (BYTE **)cookie; /* [0] data, [1] used (as size_t), [2] capacity */
+    size_t used = (size_t)state[1], capacity = (size_t)state[2];
+    if (used + (size_t)count > capacity) {
+        size_t grown = (capacity ? capacity * 2 : 65536) + (size_t)count;
+        BYTE *bigger = (BYTE *)realloc(state[0], grown);
+        if (!bigger) return 1;
+        state[0] = bigger;
+        state[2] = (BYTE *)grown;
+    }
+    memcpy(state[0] + used, buffer, (size_t)count);
+    state[1] = (BYTE *)(used + (size_t)count);
+    *done = count;
+    return 0;
+}
+
+static DWORD CALLBACK PrintStreamIn(DWORD_PTR cookie, LPBYTE buffer, LONG count, LONG *done)
+{
+    BYTE **state = (BYTE **)cookie; /* [0] data, [1] read so far, [2] size */
+    size_t read = (size_t)state[1], size = (size_t)state[2];
+    size_t take = size - read < (size_t)count ? size - read : (size_t)count;
+    memcpy(buffer, state[0] + read, take);
+    state[1] = (BYTE *)(read + take);
+    *done = (LONG)take;
+    return 0;
+}
+
+static void PrintNoteEditor(HWND owner, HWND editor, const WCHAR *title)
+{
+    if (!editor) return;
+    CHARRANGE selection;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+    PRINTDLGW dialog = { 0 };
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = owner;
+    dialog.Flags = PD_RETURNDC | PD_USEDEVMODECOPIESANDCOLLATE | PD_NOPAGENUMS |
+                   (selection.cpMax > selection.cpMin ? 0 : PD_NOSELECTION);
+    if (!PrintDlgW(&dialog)) {
+        DWORD error = CommDlgExtendedError();
+        if (error) { /* not a Cancel: say why nothing happened */
+            WCHAR text[160];
+            swprintf_s(text, _countof(text), error == 0x1008 /* PDERR_NODEFAULTPRN */ ? L"No printer is set up on this PC." :
+                       L"Noted could not open the Print window (error %lu).", (unsigned long)error);
+            MessageBoxW(owner, text, APP_TITLE, MB_OK | MB_ICONINFORMATION);
+        }
+        return;
+    }
+    HDC printer = dialog.hDC;
+    BOOL only_selection = (dialog.Flags & PD_SELECTION) != 0;
+    if (dialog.hDevMode) GlobalFree(dialog.hDevMode);
+    if (dialog.hDevNames) GlobalFree(dialog.hDevNames);
+    if (!printer) return;
+
+    /* A copy of the note in a hidden editor: light text (a dark note) is printed in black on the white paper. */
+    BYTE *state[3] = { NULL, NULL, NULL };
+    EDITSTREAM out = { (DWORD_PTR)state, 0, PrintStreamOut };
+    SendMessageW(editor, EM_STREAMOUT, SF_RTF | (only_selection ? SFF_SELECTION : 0), (LPARAM)&out);
+    HWND copy = CreateWindowExW(0, L"RICHEDIT50W", L"", WS_POPUP | ES_MULTILINE, 0, 0, 800, 600, NULL, NULL,
+                                g_instance, NULL);
+    if (!copy || !state[0]) {
+        if (copy) DestroyWindow(copy);
+        free(state[0]);
+        DeleteDC(printer);
+        MessageBoxW(owner, L"Noted could not prepare the note for printing.", APP_TITLE, MB_OK | MB_ICONERROR);
+        return;
+    }
+    SendMessageW(copy, EM_EXLIMITTEXT, 0, 0x7FFFFFFF);
+    BYTE *in_state[3] = { state[0], NULL, state[1] };
+    EDITSTREAM in = { (DWORD_PTR)in_state, 0, PrintStreamIn };
+    SendMessageW(copy, EM_STREAMIN, SF_RTF, (LPARAM)&in);
+    free(state[0]);
+    LONG length = (LONG)SendMessageW(copy, WM_GETTEXTLENGTH, 0, 0);
+    for (LONG i = 0; i < length;) {
+        CHARRANGE one = { i, i + 1 };
+        SendMessageW(copy, EM_EXSETSEL, 0, (LPARAM)&one);
+        CHARFORMAT2W format = { 0 };
+        format.cbSize = sizeof(format);
+        SendMessageW(copy, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
+        LONG run_end = i + 1;
+        COLORREF c = format.crTextColor;
+        BOOL light = !(format.dwEffects & CFE_AUTOCOLOR) &&
+                     (GetRValue(c) * 299 + GetGValue(c) * 587 + GetBValue(c) * 114) / 1000 > 200;
+        if (light) {
+            /* the whole run of the same colour at once */
+            for (; run_end < length; ++run_end) {
+                CHARRANGE next = { run_end, run_end + 1 };
+                CHARFORMAT2W probe = { 0 };
+                probe.cbSize = sizeof(probe);
+                SendMessageW(copy, EM_EXSETSEL, 0, (LPARAM)&next);
+                SendMessageW(copy, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&probe);
+                if ((probe.dwEffects & CFE_AUTOCOLOR) || probe.crTextColor != c) break;
+            }
+            CHARRANGE run = { i, run_end };
+            SendMessageW(copy, EM_EXSETSEL, 0, (LPARAM)&run);
+            CHARFORMAT2W black = { 0 };
+            black.cbSize = sizeof(black);
+            black.dwMask = CFM_COLOR;
+            black.dwEffects = CFE_AUTOCOLOR;
+            SendMessageW(copy, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&black);
+        }
+        i = run_end;
+    }
+
+    int dpi_x = GetDeviceCaps(printer, LOGPIXELSX), dpi_y = GetDeviceCaps(printer, LOGPIXELSY);
+    int page_w = GetDeviceCaps(printer, PHYSICALWIDTH), page_h = GetDeviceCaps(printer, PHYSICALHEIGHT);
+    int off_x = GetDeviceCaps(printer, PHYSICALOFFSETX), off_y = GetDeviceCaps(printer, PHYSICALOFFSETY);
+    if (dpi_x <= 0 || dpi_y <= 0) dpi_x = dpi_y = 600;
+    /* in twips, measured from the printable area's corner; 2 cm margins */
+    LONG margin = 1134;
+    RECT page = { 0, 0, MulDiv(page_w, 1440, dpi_x), MulDiv(page_h, 1440, dpi_y) };
+    RECT area = { margin - MulDiv(off_x, 1440, dpi_x), margin - MulDiv(off_y, 1440, dpi_y),
+                  page.right - margin - MulDiv(off_x, 1440, dpi_x), page.bottom - margin - MulDiv(off_y, 1440, dpi_y) };
+    DOCINFOW doc = { sizeof(doc), title && title[0] ? title : L"Note", NULL, NULL, 0 };
+    BOOL ok = StartDocW(printer, &doc) > 0;
+    LONG at = 0;
+    int pages = 0;
+    HFONT title_font = CreateFontW(-MulDiv(16, dpi_y, 72), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                   OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
+                                   L"Segoe UI");
+    while (ok && (at < length || pages == 0) && pages < 2000) {
+        if (StartPage(printer) <= 0) {
+            ok = FALSE;
+            break;
+        }
+        FORMATRANGE range = { 0 };
+        range.hdc = range.hdcTarget = printer;
+        range.rcPage = page;
+        range.rc = area;
+        if (pages == 0 && title && title[0] && title_font) {
+            /* the note's title on the first page, with a line under it */
+            HGDIOBJ old = SelectObject(printer, title_font);
+            int x = MulDiv(area.left, dpi_x, 1440), y = MulDiv(area.top, dpi_y, 1440);
+            RECT title_box = { x, y, MulDiv(area.right, dpi_x, 1440), y + MulDiv(40, dpi_y, 72) };
+            DrawTextW(printer, title, -1, &title_box, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS |
+                                                       DT_NOPREFIX | DT_CALCRECT);
+            title_box.right = MulDiv(area.right, dpi_x, 1440);
+            DrawTextW(printer, title, -1, &title_box, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            SelectObject(printer, old);
+            int rule_y = title_box.bottom + MulDiv(4, dpi_y, 72);
+            HPEN pen = CreatePen(PS_SOLID, MulDiv(1, dpi_y, 144) + 1, RGB(170, 170, 170));
+            HGDIOBJ old_pen = SelectObject(printer, pen);
+            MoveToEx(printer, x, rule_y, NULL);
+            LineTo(printer, title_box.right, rule_y);
+            SelectObject(printer, old_pen);
+            DeleteObject(pen);
+            range.rc.top = MulDiv(rule_y + MulDiv(10, dpi_y, 72), 1440, dpi_y);
+        }
+        range.chrg.cpMin = at;
+        range.chrg.cpMax = -1;
+        LONG next = (LONG)SendMessageW(copy, EM_FORMATRANGE, TRUE, (LPARAM)&range);
+        if (EndPage(printer) <= 0) ok = FALSE;
+        ++pages;
+        if (next <= at) break; /* nothing more fits (or nothing left) */
+        at = next;
+    }
+    SendMessageW(copy, EM_FORMATRANGE, FALSE, 0); /* frees the control's cached printer data */
+    if (title_font) DeleteObject(title_font);
+    if (ok) EndDoc(printer);
+    else AbortDoc(printer);
+    DeleteDC(printer);
+    DestroyWindow(copy);
+    if (!ok) MessageBoxW(owner, L"Noted could not print the note.", APP_TITLE, MB_OK | MB_ICONERROR);
+    else ShowStatusMessage(L"\U0001F5A8 Note sent to the printer.");
+}
+
 static void ApplyParagraphCommand(Note *note, UINT command)
 {
     PARAFORMAT2 format = { 0 };
     format.cbSize = sizeof(format);
+    if (command == IDM_NUMBERED) {
+        ToggleNumberedList(note->editor);
+        ScheduleSave();
+        return;
+    }
+    if (command >= IDM_LIST_123 && command <= IDM_LIST_OFF) {
+        if (command == IDM_LIST_OFF) SetListKind(note->editor, LIST_OFF, 0);
+        else SetListKind(note->editor, LIST_123 + (int)(command - IDM_LIST_123), 1);
+        ScheduleSave();
+        return;
+    }
+    if (command == IDM_INDENT || command == IDM_OUTDENT) {
+        IndentParagraphs(note->editor, command == IDM_INDENT);
+        ScheduleSave();
+        return;
+    }
+    if (command >= IDM_STYLE_NORMAL && command <= IDM_STYLE_H3) {
+        ApplyParagraphStyle(note->editor, command);
+        ScheduleSave();
+        return;
+    }
+    if (command == IDM_CLEAR_FORMAT) {
+        ClearTextFormatting(note->editor);
+        ScheduleSave();
+        return;
+    }
     if (command == IDM_BULLETS) {
-        PARAFORMAT2 current = { 0 };
-        current.cbSize = sizeof(current);
-        SendMessageW(note->editor, EM_GETPARAFORMAT, 0, (LPARAM)&current);
-        format.dwMask = PFM_NUMBERING;
-        format.wNumbering = current.wNumbering == PFN_BULLET ? 0 : PFN_BULLET;
+        ToggleListKind(note->editor, LIST_BULLET);
+        ScheduleSave();
+        return;
     } else {
         format.dwMask = PFM_ALIGNMENT;
         format.wAlignment = command == IDM_ALIGN_CENTER ? PFA_CENTER :
@@ -8395,6 +9740,11 @@ static void HandleEditorCommand(Note *note, UINT command)
     if (command != IDM_COPY && command != IDM_SELECT_ALL) {
         MarkNoteModified(note);
     }
+    if (command >= IDM_TABLE_ROW_ABOVE && command <= IDM_TABLE_IMPORT) {
+        HWND window = note->window && IsWindowVisible(note->window) ? note->window : g_manager;
+        if (RunTableCommand(window, note->editor, command)) ScheduleSave();
+        return;
+    }
     switch (command) {
     case IDM_CUT:
         SendMessageW(note->editor, WM_CUT, 0, 0);
@@ -8537,6 +9887,22 @@ static void HandleEditorCommand(Note *note, UINT command)
     case IDM_ALIGN_CENTER:
     case IDM_ALIGN_RIGHT:
     case IDM_BULLETS:
+    case IDM_NUMBERED:
+    case IDM_LIST_123:
+    case IDM_LIST_123_PAREN:
+    case IDM_LIST_ABC:
+    case IDM_LIST_ABC_PAREN:
+    case IDM_LIST_ABC_UPPER:
+    case IDM_LIST_ROMAN:
+    case IDM_LIST_ROMAN_UPPER:
+    case IDM_LIST_OFF:
+    case IDM_INDENT:
+    case IDM_OUTDENT:
+    case IDM_STYLE_NORMAL:
+    case IDM_STYLE_H1:
+    case IDM_STYLE_H2:
+    case IDM_STYLE_H3:
+    case IDM_CLEAR_FORMAT:
         ApplyParagraphCommand(note, command);
         break;
     default:
@@ -9577,6 +10943,7 @@ static LRESULT CALLBACK EditorSubclassProc(HWND editor, UINT message,
     if (note && !note->sealed) {
         LRESULT used = 0;
         BOOL changed = FALSE;
+        if (message == WM_LBUTTONDBLCLK && PictureDoubleClick(note, editor, lparam)) return 0;
         if (ShapesMessage(editor, &note->shapes, message, wparam, lparam, &used, &changed)) {
             if (changed) {
                 ShapesWrapApply(editor, note->shapes);
@@ -9598,6 +10965,14 @@ static LRESULT CALLBACK EditorSubclassProc(HWND editor, UINT message,
         if (changed && message == WM_TIMER) ShapesChanged(note);
     }
     if (note && WikiEditorMessage(editor, message, wparam)) return 0;
+    if (note && !note->sealed) {
+        int format_key = EditorFormatKey(editor, message, wparam);
+        if (format_key == 1) {
+            MarkNoteModified(note);
+            ScheduleSave();
+        }
+        if (format_key) return 0;
+    }
     if (note && message == WM_SETCURSOR && CheckboxCursor(editor, lparam)) return TRUE;
     if (note && message == WM_SETCURSOR && WikiSetCursor(editor, lparam)) return TRUE;
     if (message == WM_PAINT && ShapesDragging() && note &&
@@ -11046,6 +12421,187 @@ static void ImportNote(HWND owner)
     free(data);
 }
 
+/* File > Import from OneNote: the notebooks of OneNote for Windows come in as notes. Each notebook becomes a
+ * branch, each section (with its section groups) a group in it, each page a note in that group, with its
+ * sub-pages indented as in OneNote. OneNote itself is not changed. */
+static void NavigateToNote(Note *target);
+static void ImportFromOneNote(HWND owner)
+{
+    HCURSOR old_cursor = SetCursor(LoadCursorW(NULL, IDC_WAIT));
+    ShowStatusMessage(L"Asking OneNote for its notebooks\x2026");
+    OneNoteApp *one = OneNoteOpen();
+    WCHAR *xml = one ? OneNoteGetHierarchy(one) : NULL;
+    SetCursor(old_cursor);
+    if (!one || !xml) {
+        MessageBoxW(owner, one ? L"OneNote did not give its list of notebooks. Open OneNote, wait until your notebooks "
+                                 L"have finished syncing, then try again."
+                               : L"Noted reads your notebooks through OneNote for Windows (the OneNote app of "
+                                 L"Microsoft 365 or Office), which is not installed on this PC.\n\nInstall it (it is "
+                                 L"free), sign in so that your notebooks appear in it, then try again.",
+                    APP_TITLE, MB_OK | MB_ICONINFORMATION);
+        free(xml);
+        OneNoteClose(one);
+        return;
+    }
+    OneNoteList list;
+    BOOL parsed = OneNoteParseHierarchy(xml, &list);
+    free(xml);
+    if (!parsed || list.count == 0) {
+        MessageBoxW(owner, list.locked_sections ? L"The only sections OneNote has are locked with a password. Unlock "
+                                                  L"them in OneNote, then try again."
+                                                : L"OneNote has no pages to bring in.",
+                    APP_TITLE, MB_OK | MB_ICONINFORMATION);
+        if (parsed) OneNoteFreeList(&list);
+        OneNoteClose(one);
+        return;
+    }
+    /* which notebook */
+    HMENU menu = CreatePopupMenu();
+    if (!menu) {
+        OneNoteFreeList(&list);
+        OneNoteClose(one);
+        return;
+    }
+    WCHAR label[200];
+    swprintf_s(label, _countof(label), L"All notebooks  (%d pages)", list.count);
+    AppendMenuW(menu, MF_STRING, 1000, label);
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    for (int i = 0; i < list.notebook_count; ++i) {
+        int pages = 0;
+        for (int k = 0; k < list.count; ++k) pages += wcscmp(list.pages[k].notebook, list.notebooks[i]) == 0;
+        swprintf_s(label, _countof(label), L"%s  (%d page%s)", list.notebooks[i], pages, pages == 1 ? L"" : L"s");
+        AppendMenuW(menu, MF_STRING | (pages ? 0 : MF_GRAYED), 1 + i, label);
+    }
+    POINT at;
+    GetCursorPos(&at);
+    SetForegroundWindow(owner);
+    int pick = (int)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, at.x, at.y, 0, owner, NULL);
+    DestroyMenu(menu);
+    if (!pick) {
+        OneNoteFreeList(&list);
+        OneNoteClose(one);
+        return;
+    }
+    const WCHAR *only = pick == 1000 ? NULL : list.notebooks[pick - 1];
+    int wanted = 0;
+    for (int k = 0; k < list.count; ++k) wanted += !only || wcscmp(list.pages[k].notebook, only) == 0;
+    int existing = 0;
+    for (Note *note = g_notes; note; note = note->next) ++existing;
+    int room = MAX_NOTES - existing;
+    WCHAR question[600];
+    swprintf_s(question, _countof(question),
+               L"Bring %d page%s from OneNote into Noted?\n\nEach notebook becomes a branch and each section a group "
+               L"in it; sub-pages stay under their page. Text, headings, lists, to-dos, tables, links and pictures "
+               L"come along; handwriting and attached files stay in OneNote. OneNote itself is not changed.%s",
+               wanted, wanted == 1 ? L"" : L"s",
+               wanted > room ? L"\n\nNoted holds up to 500 notes: only the first pages that fit will come in." : L"");
+    if (room <= 0) {
+        MessageBoxW(owner, L"Noted already holds 500 notes, as many as it can. Delete some (and empty the Trash) first.",
+                    APP_TITLE, MB_OK | MB_ICONINFORMATION);
+        OneNoteFreeList(&list);
+        OneNoteClose(one);
+        return;
+    }
+    if (MessageBoxW(owner, question, APP_TITLE, MB_OKCANCEL | MB_ICONQUESTION) != IDOK) {
+        OneNoteFreeList(&list);
+        OneNoteClose(one);
+        return;
+    }
+    /* each notebook's branch: its name, or "name (OneNote)" when a branch of that name is there already */
+    WCHAR branches[64][MAX_FOLDER_CHARS];
+    for (int i = 0; i < list.notebook_count; ++i) {
+        WCHAR name[MAX_FOLDER_CHARS];
+        wcsncpy_s(name, _countof(name), list.notebooks[i], _TRUNCATE);
+        CleanFolderName(name);
+        if (!name[0]) wcscpy_s(name, _countof(name), L"OneNote");
+        wcsncpy_s(branches[i], MAX_FOLDER_CHARS, name, _TRUNCATE);
+        for (int n = 1; FindFolder(branches[i]) >= 0 && n < 100; ++n) {
+            swprintf_s(branches[i], MAX_FOLDER_CHARS, n == 1 ? L"%.100s (OneNote)" : L"%.100s (OneNote %d)", name, n);
+        }
+    }
+    int done = 0, failed = 0, ink = 0, files = 0;
+    Note *first_note = NULL;
+    old_cursor = SetCursor(LoadCursorW(NULL, IDC_WAIT));
+    for (int k = 0; k < list.count && done < room; ++k) {
+        const OneNotePageInfo *page = &list.pages[k];
+        if (only && wcscmp(page->notebook, only) != 0) continue;
+        int book = 0;
+        while (book < list.notebook_count - 1 && wcscmp(list.notebooks[book], page->notebook) != 0) ++book;
+        WCHAR status[160];
+        swprintf_s(status, _countof(status), L"\U0001F4E5 Bringing in from OneNote: %d of %d pages\x2026", done + failed + 1,
+                   wanted);
+        ShowStatusMessage(status);
+        if (g_manager) UpdateWindow(g_manager);
+        WCHAR *page_xml = OneNoteGetPage(one, page->id);
+        WCHAR title[MAX_NOTE_TITLE_CHARS] = L"";
+        int page_ink = 0, page_files = 0;
+        char *rtf = page_xml ? OneNotePageToRtf(page_xml, title, _countof(title), &page_ink, &page_files) : NULL;
+        free(page_xml);
+        if (!rtf || strlen(rtf) > MAX_NOTE_BYTES) {
+            free(rtf);
+            ++failed;
+            continue;
+        }
+        Note *note = CreateNote(NULL);
+        if (!note || !note->editor) {
+            free(rtf);
+            ++failed;
+            break; /* no room for more notes */
+        }
+        HideNote(note);
+        g_loading = TRUE; /* the editor's change notices must not stamp the note with today's date */
+        SetEditorRtf(note->editor, (BYTE *)rtf, strlen(rtf));
+        g_loading = FALSE;
+        free(rtf);
+        const WCHAR *name = page->name[0] ? page->name : title;
+        wcsncpy_s(note->title, _countof(note->title), name[0] ? name : L"Untitled page", _TRUNCATE);
+        WCHAR group[MAX_FOLDER_CHARS];
+        wcsncpy_s(group, _countof(group), page->section, _TRUNCATE);
+        CleanFolderName(group);
+        if (!group[0]) wcscpy_s(group, _countof(group), L"Pages");
+        WCHAR folder[MAX_FOLDER_CHARS];
+        swprintf_s(folder, _countof(folder), L"%s/%s", branches[book], group);
+        AddFolder(folder);
+        wcscpy_s(note->folder, _countof(note->folder), folder);
+        note->page_order = NextPageOrder(folder);
+        note->page_level = page->level;
+        if (page->created.dwLowDateTime || page->created.dwHighDateTime) note->created = page->created;
+        if (page->modified.dwLowDateTime || page->modified.dwHighDateTime) note->modified = page->modified;
+        else MarkNoteModified(note);
+        SetNoteWindowTitle(note);
+        if (!first_note) first_note = note;
+        ink += page_ink;
+        files += page_files;
+        ++done;
+    }
+    SetCursor(old_cursor);
+    OneNoteFreeList(&list);
+    OneNoteClose(one);
+    if (done) {
+        SaveFolders();
+        ScheduleSave();
+        RefreshNoteList();
+    }
+    WCHAR report[700];
+    int length = swprintf_s(report, _countof(report), L"%d page%s came in from OneNote.", done, done == 1 ? L"" : L"s");
+    if (failed) length += swprintf_s(report + length, _countof(report) - length, L"\n%d could not be read.", failed);
+    if (done < wanted - failed) {
+        length += swprintf_s(report + length, _countof(report) - length,
+                             L"\n%d did not fit: Noted holds up to 500 notes.", wanted - failed - done);
+    }
+    if (ink) {
+        length += swprintf_s(report + length, _countof(report) - length,
+                             L"\nHandwriting and drawings (%d) stay in OneNote: the pages say where they were.", ink);
+    }
+    if (files) {
+        swprintf_s(report + length, _countof(report) - length,
+                   L"\nAttached files (%d) stay in OneNote: the pages say where they were.", files);
+    }
+    ShowStatusMessage(done ? L"\U0001F4E5 OneNote pages brought in." : L"Nothing came in from OneNote.");
+    MessageBoxW(owner, report, APP_TITLE, MB_OK | (done ? MB_ICONINFORMATION : MB_ICONWARNING));
+    if (first_note && NoteExists(first_note)) NavigateToNote(first_note);
+}
+
 static void EmailNote(Note *note)
 {
     if (!note || !note->editor) return;
@@ -11165,6 +12721,8 @@ static void ToggleChecklistItemOn(HWND editor, LONG index)
 }
 
 static void ToggleChecklistLinesOn(HWND editor);
+static LONG CheckboxIndent(HWND editor, LONG start);
+static void SetParagraphOffset(HWND editor, LONG position, LONG offset);
 
 static void ToggleChecklistOnSelection(Note *note)
 {
@@ -11185,6 +12743,8 @@ static void ToggleChecklistLinesOn(HWND editor)
     for (LONG line = last_line; line >= first_line; --line) {
         LONG start = (LONG)SendMessageW(editor, EM_LINEINDEX, line, 0);
         if (start < 0) continue;
+        /* only where a paragraph starts: a long line that wraps gets one box, not one per screen line */
+        if (start > 0 && CharAt(editor, start - 1) != L'\r') continue;
         WCHAR first = CharAt(editor, start);
         CHARRANGE range = { start, start };
         if (first == CHECK_OFF || first == CHECK_ON) {
@@ -11193,10 +12753,13 @@ static void ToggleChecklistLinesOn(HWND editor)
             range.cpMax = start + (CharAt(editor, start + 1) == L' ' ? 2 : 1);
             SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&range);
             SendMessageW(editor, EM_REPLACESEL, TRUE, (LPARAM)L"");
+            SetParagraphOffset(editor, start, 0);
         } else {
             SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&range);
             SendMessageW(editor, EM_REPLACESEL, TRUE,
                          (LPARAM)L"\x2610 ");
+            /* a long to-do wraps under its words, not under the box */
+            SetParagraphOffset(editor, start, CheckboxIndent(editor, start));
         }
     }
 }
@@ -11706,6 +13269,42 @@ static void HandleCommand(HWND owner, UINT command)
     case IDM_VIEW_LIST:
         SetManagerViewMode(FALSE);
         break;
+    case IDM_FIND_IN_NOTE:
+    case IDM_REPLACE_IN_NOTE:
+    case IDM_PRINT_NOTE:
+    case IDM_INSERT_TABLE: {
+        Note *typing = NULL;
+        HWND editor = FocusedNoteEditor(&typing);
+        if (!editor && owner != g_manager && current && NoteExists(current) && current->window == owner) {
+            typing = current; /* the menu of a note on the desktop */
+            editor = current->editor;
+        } else if (!editor && command != IDM_FIND_IN_NOTE && owner == g_manager) {
+            /* from the ribbon: the open page (or the one selected note) */
+            typing = RibbonTextNote();
+            editor = RibbonTextEditor();
+        }
+        if (!editor || !typing) {
+            if (command == IDM_FIND_IN_NOTE && g_search_edit) {
+                if (!IsWindowVisible(g_manager)) ShowManagerFromTray();
+                SetFocus(g_search_edit);
+                SendMessageW(g_search_edit, EM_SETSEL, 0, -1);
+            }
+            break;
+        }
+        if (command == IDM_PRINT_NOTE) {
+            if (editor == g_pane_editor) FlushPaneToNote();
+            WCHAR shown[MAX_NOTE_TITLE_CHARS + 8];
+            NoteShownTitle(typing, shown, _countof(shown));
+            PrintNoteEditor(GetAncestor(editor, GA_ROOT), editor, shown);
+        } else if (command == IDM_INSERT_TABLE) {
+            if (typing->sealed) break;
+            ShowTableMenu(GetAncestor(editor, GA_ROOT), editor, owner != g_manager);
+            FindEditorChanged(editor);
+        } else if (!typing->sealed || command == IDM_FIND_IN_NOTE) {
+            OpenFindInNote(editor, command == IDM_REPLACE_IN_NOTE && !typing->sealed);
+        }
+        break;
+    }
     case IDM_FOCUS_SEARCH:
         if (g_search_edit) {
             if (!IsWindowVisible(g_manager)) ShowManagerFromTray();
@@ -11909,6 +13508,9 @@ static void HandleCommand(HWND owner, UINT command)
     case IDM_IMPORT_NOTE:
         ImportNote(owner);
         break;
+    case IDM_IMPORT_ONENOTE:
+        ImportFromOneNote(owner);
+        break;
     case IDM_EMAIL_NOTE:
         EmailNote(current);
         break;
@@ -11979,7 +13581,7 @@ static void HandleCommand(HWND owner, UINT command)
         break;
     case IDM_ABOUT:
         MessageBoxW(owner,
-                    L"Noted\nA small desktop sticky-notes app written in C.\n"
+                    L"Noted 1.1.0\nA desktop sticky-notes and notebook app written in C.\n"
                     L"Made by - Apofisy -\n"
                     L"Built with AI: the code was written by Claude (Anthropic).\n\n"
                     L"Global hotkeys (when enabled in Tools):\n"
@@ -12973,6 +14575,7 @@ static LRESULT CALLBACK NoteWindowProc(HWND window, UINT message,
                 MarkNoteModified(note);
                 ScheduleSave();
                 NoteEditorChanged(note);
+                if (!note->title[0] || wcscmp(note->title, L"Untitled note") == 0) SetNoteWindowTitle(note);
                 WikiPickerUpdate(note->editor, note);
                 note->wiki_dirty = TRUE;
                 WikiScheduleStyle();
@@ -14621,12 +16224,15 @@ static UINT RibbonFormatState(UINT command)
         }
     } else if ((command >= NOTED_RIBBON_ALIGN_LEFT &&
                 command <= NOTED_RIBBON_ALIGN_RIGHT) ||
-               command == NOTED_RIBBON_BULLETS) {
+               command == NOTED_RIBBON_BULLETS || command == NOTED_RIBBON_NUMBERED) {
         PARAFORMAT2 paragraph = { 0 };
         paragraph.cbSize = sizeof(paragraph);
         SendMessageW(editor, EM_GETPARAFORMAT, 0, (LPARAM)&paragraph);
         BOOL on = command == NOTED_RIBBON_BULLETS
                       ? paragraph.wNumbering == PFN_BULLET
+                  : command == NOTED_RIBBON_NUMBERED
+                      ? (paragraph.wNumbering == PFN_ARABIC || paragraph.wNumbering == PFN_LCLETTER ||
+                         paragraph.wNumbering == PFN_LCROMAN)
                   : command == NOTED_RIBBON_ALIGN_CENTER
                       ? paragraph.wAlignment == PFA_CENTER
                   : command == NOTED_RIBBON_ALIGN_RIGHT
@@ -14988,6 +16594,85 @@ static void RibbonMakeFloating(HWND window)
 }
 
 /* The inline picture under a point of the editor (client coordinates): its character position, or -1. */
+/* The picture selected in the line of text (the selection is just that picture), opened on the Drawing board;
+ * the changed picture takes its place at the size it was shown. */
+static BOOL EditInlinePicture(HWND window, Note *note, HWND editor)
+{
+    if (!note || !editor || note->sealed || note->trashed_day) return FALSE;
+    CHARRANGE selection;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+    if (selection.cpMax != selection.cpMin + 1) return FALSE;
+    MemoryStream rtf = { 0 };
+    EDITSTREAM stream = { 0 };
+    stream.dwCookie = (DWORD_PTR)&rtf;
+    stream.pfnCallback = RtfWriteCallback;
+    SendMessageW(editor, EM_STREAMOUT, SF_RTF | SFF_SELECTION, (LPARAM)&stream);
+    size_t size = 0;
+    int width_twips = 0, height_twips = 0;
+    BYTE *bytes = rtf.data && !rtf.failed ? PictureFromRtf(rtf.data, rtf.length, &size, &width_twips, &height_twips)
+                                          : NULL;
+    free(rtf.data);
+    if (!bytes) return FALSE;
+    SketchResult result = { 0 };
+    int shown_w = 0, shown_h = 0;
+    BOOL ok = SketchEditPicture(window, bytes, size, 0, &shown_w, &shown_h, &result);
+    free(bytes);
+    if (!ok) return TRUE; /* closed without saving: nothing changes */
+    if (!NoteExists(note)) {
+        result.png->lpVtbl->Release(result.png);
+        return TRUE;
+    }
+    /* the size it was shown at, for the picture as it opened; the changed one keeps that scale */
+    double scale_x = shown_w > 0 && width_twips > 0 ? (double)width_twips / shown_w : 15.0;
+    double scale_y = shown_h > 0 && height_twips > 0 ? (double)height_twips / shown_h : scale_x;
+    RICHEDIT_IMAGE_PARAMETERS parameters = { 0 };
+    parameters.xWidth = (LONG)(result.width * scale_x * 2540.0 / 1440.0);  /* twips to HIMETRIC */
+    parameters.yHeight = (LONG)(result.height * scale_y * 2540.0 / 1440.0);
+    parameters.Type = TA_BASELINE;
+    parameters.pwszAlternateText = L"Picture";
+    parameters.pIStream = result.png;
+    SetFocus(editor);
+    SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&selection);
+    SendMessageW(editor, EM_REPLACESEL, TRUE, (LPARAM)L"");
+    LRESULT inserted = SendMessageW(editor, EM_INSERTIMAGE, 0, (LPARAM)&parameters);
+    result.png->lpVtbl->Release(result.png);
+    if (inserted != S_OK) {
+        SendMessageW(editor, EM_UNDO, 0, 0); /* the old picture comes back */
+        MessageBoxW(window, L"Noted could not put the changed picture into the note.", APP_TITLE,
+                    MB_OK | MB_ICONERROR);
+        return TRUE;
+    }
+    if (editor == g_pane_editor) {
+        MarkPaneEdited();
+    } else {
+        MarkNoteModified(note);
+        ScheduleSave();
+    }
+    return TRUE;
+}
+
+static LONG InlinePictureAt(HWND editor, POINT client);
+
+/* Double-click on a picture (in the text or floating): it opens in the Drawing board. */
+static BOOL PictureDoubleClick(Note *note, HWND editor, LPARAM lparam)
+{
+    if (!note || note->sealed || note->trashed_day) return FALSE;
+    if (ShapesTool() != SHAPE_TOOL_NONE && ShapesTool() != SHAPE_TOOL_SELECT) return FALSE;
+    POINT client = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) }, screen = client;
+    ClientToScreen(editor, &screen);
+    HWND window = GetAncestor(editor, GA_ROOT);
+    int kind = ShapesSelectAt(editor, &note->shapes, screen); /* 1 picture, 2 shape */
+    if (kind == 1) {
+        if (ShapesEditPicture(note->shapes, editor)) ShapesChanged(note);
+        InvalidateRect(editor, NULL, FALSE);
+        return TRUE;
+    }
+    if (kind) return FALSE;
+    if (InlinePictureAt(editor, client) < 0) return FALSE;
+    EditInlinePicture(window, note, editor);
+    return TRUE;
+}
+
 static LONG InlinePictureAt(HWND editor, POINT client)
 {
     LRESULT near_cp = SendMessageW(editor, EM_CHARFROMPOS, 0, (LPARAM)&client);
@@ -15008,9 +16693,10 @@ static LONG InlinePictureAt(HWND editor, POINT client)
         size_t size = 0;
         int width_twips = 0, height_twips = 0;
         BYTE *bytes = rtf.data && !rtf.failed ? PictureFromRtf(rtf.data, rtf.length, &size, &width_twips, &height_twips) : NULL;
+        BOOL is_picture = bytes != NULL;
         free(rtf.data);
         free(bytes);
-        if (!bytes) {
+        if (!is_picture) {
             SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&saved);
             continue;
         }
@@ -15040,6 +16726,7 @@ static BOOL ShowPictureContextMenu(Note *note, HWND editor, POINT screen)
     HMENU menu = CreatePopupMenu();
     if (!menu) return FALSE;
     if (kind == 3) {
+        AppendMenuW(menu, MF_STRING, 2, L"Edit in the Drawing board");
         AppendMenuW(menu, MF_STRING, 1, L"Make floating (move it anywhere)");
     } else {
         AppendMenuW(menu, MF_STRING, 1, L"Square - text around it");
@@ -15053,7 +16740,7 @@ static BOOL ShowPictureContextMenu(Note *note, HWND editor, POINT screen)
             AppendMenuW(menu, MF_STRING, 7, L"Line style: solid, dashed, dotted");
         }
         AppendMenuW(menu, MF_STRING, 8, L"Rotate a quarter turn");
-        if (kind == 1) AppendMenuW(menu, MF_STRING, 10, L"Edit picture: any angle, mirror, pick by colour...");
+        if (kind == 1) AppendMenuW(menu, MF_STRING, 10, L"Edit in the Drawing board");
         AppendMenuW(menu, MF_STRING, 9, L"Fit to the note's width");
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
@@ -15069,6 +16756,7 @@ static BOOL ShowPictureContextMenu(Note *note, HWND editor, POINT screen)
                                    SHAPE_ACTION_DASH, SHAPE_ACTION_ROTATE, SHAPE_ACTION_FIT };
     if (kind == 3) {
         if (command == 1) MakePictureFloating(GetAncestor(editor, GA_ROOT), note, editor);
+        else if (command == 2) EditInlinePicture(GetAncestor(editor, GA_ROOT), note, editor);
         else if (command == 20) SendMessageW(editor, WM_COPY, 0, 0);
         else if (command == 21) SendMessageW(editor, WM_CUT, 0, 0);
         else if (command == 22) SendMessageW(editor, EM_REPLACESEL, TRUE, (LPARAM)L"");
@@ -15125,12 +16813,18 @@ static void RibbonShapeTool(int tool)
 static void RibbonEditPicture(HWND window)
 {
     Note *note = RibbonTextNote();
+    HWND editor = RibbonTextEditor();
+    if (note && editor && !note->sealed && !ShapesHasSelection(note->shapes) &&
+        EditInlinePicture(window, note, editor)) {
+        return; /* the picture selected in the text */
+    }
     if (!note || note->sealed || !ShapesHasSelection(note->shapes)) {
-        MessageBoxW(window, L"Click a floating picture first (Draw > Select), then choose Edit picture.", APP_TITLE,
+        MessageBoxW(window, L"Click a picture first, then choose Edit picture: it opens in the Drawing board.\n\n"
+                    L"You can also double-click a picture, or right-click it.", APP_TITLE,
                     MB_OK | MB_ICONINFORMATION);
         return;
     }
-    if (ShapesEditPicture(note->shapes, RibbonTextEditor())) ShapesChanged(note);
+    if (ShapesEditPicture(note->shapes, editor)) ShapesChanged(note);
 }
 
 static void RibbonShapeAction(int action)
@@ -16233,7 +17927,7 @@ static void ShowShortcutHelp(HWND owner)
     MessageBoxW(owner,
                 L"In the manager\n"
                 L"  Ctrl+N\tNew note\n"
-                L"  Ctrl+K or Ctrl+F\tSearch (Esc clears it)\n"
+                L"  Ctrl+E or Ctrl+K\tSearch every note (Esc clears it)\n"
                 L"  Ctrl+S\tSave now\n"
                 L"  F2\tRename the selected note\n"
                 L"  Del\tDelete the selected notes\n"
@@ -16247,18 +17941,37 @@ static void ShowShortcutHelp(HWND owner)
                 L"  Ctrl+A\tSelect all (text, pictures and shapes)\n"
                 L"  Ctrl+Z / Ctrl+Y\tUndo / redo\n"
                 L"  Ctrl+L\tTo-do checkbox\n"
+                L"  Ctrl+F / Ctrl+H\tFind / replace in the open note\n"
+                L"  Ctrl+P\tPrint the note (or make a PDF of it)\n"
+                L"  Ctrl+. / Ctrl+/\tBulleted / numbered list\n"
+                L"  1.  a)  i.  -  []  + space\tAt the start of a line: starts that list or a to-do\n"
+                L"  Tab / Shift+Tab\tIndent / outdent a list item (moves between cells in a table)\n"
+                L"  Alt+Shift+Right / Left\tIndent / outdent any paragraph\n"
+                L"  Ctrl+Alt+1, 2, 3 / 0\tHeading 1, 2, 3 / normal text\n"
+                L"  Ctrl+Space\tClear the formatting of the selected text\n"
                 L"  F7\tCheck spelling\n"
                 L"  [[\tLink to another note\n"
                 L"  Win + .\tWindows emoji panel\n\n"
                 L"Shapes and pictures (Draw tab)\n"
                 L"  Drag handle\tResize (corners keep the proportions)\n"
+                L"  Numbered step\tEach click puts the next number; deleting one renumbers the rest\n"
                 L"  Del\tRemove the selected shape or picture\n"
                 L"  Esc\tDeselect, then leave shape mode\n"
                 L"  Ctrl+A, Ctrl+C, Ctrl+V\tSelect, copy and paste shapes with the text\n\n"
                 L"Drawing board and code window\n"
                 L"  Ctrl+Z / Ctrl+Y\tUndo / redo (drawing board)\n"
-                L"  Shift\tKeep lines straight and shapes even\n"
-                L"  Ctrl+Enter\tInsert (code window)\n"
+                L"  P H E K I T\tPencil, highlighter, eraser, fill, colour picker, text\n"
+                L"  L A R O N\tLine, arrow, rectangle, oval, numbered steps\n"
+                L"  S F W\tSelect, free-form select, smart select\n"
+                L"  [ ]  X\tSmaller / larger; swap colour 1 and 2\n"
+                L"  Ctrl+A / Ctrl+D\tSelect all / nothing (drawing is limited to a picked area)\n"
+                L"  Ctrl+X, C, V\tCut, copy, paste (drawing board)\n"
+                L"  Ctrl+Shift+X\tCrop to the picked area\n"
+                L"  Delete\tDelete the picked area or the shape being placed\n"
+                L"  Arrow keys\tNudge the picked area (Shift: 10 pixels)\n"
+                L"  Shift\tKeep lines at 45 degrees and shapes even\n"
+                L"  Ctrl+wheel\tZoom (drawing board); Space+drag moves the view\n"
+                L"  Ctrl+Enter\tInsert (drawing board and code window)\n"
                 L"  Esc\tCancel\n\n"
                 L"Anywhere (Global hotkeys on)\n"
                 L"  Ctrl+Alt+N\tNew note\n"
@@ -16322,7 +18035,22 @@ static UINT RibbonCommandState(UINT command)
     case NOTED_RIBBON_DRAW_MARKER:
     case NOTED_RIBBON_SHAPE_PICTURE:
     case NOTED_RIBBON_SHAPE_FLOAT:
+    case NOTED_RIBBON_INDENT:
+    case NOTED_RIBBON_STYLES:
+    case NOTED_RIBBON_TABLE:
+    case NOTED_RIBBON_FIND:
+    case NOTED_RIBBON_PRINT:
         return RibbonTextNote() ? on : 0;
+    case NOTED_RIBBON_SHAPE_STEP:
+        return RibbonTextNote() ? on | (ShapesTool() == SHAPE_TOOL_STEP ? NOTED_RIBBON_CHECKED : 0) : 0;
+    case NOTED_RIBBON_OUTDENT: {
+        HWND editor = RibbonTextEditor();
+        if (!editor) return 0;
+        PARAFORMAT2 paragraph = { 0 };
+        paragraph.cbSize = sizeof(paragraph);
+        SendMessageW(editor, EM_GETPARAFORMAT, 0, (LPARAM)&paragraph);
+        return paragraph.dxStartIndent > 0 ? on : 0;
+    }
     case NOTED_RIBBON_SHAPE_WRAP:
         return RibbonTextNote() && ShapesHasSelection(RibbonTextNote()->shapes) ? on : 0;
     case NOTED_RIBBON_SHAPE_SELECT:
@@ -16345,9 +18073,21 @@ static UINT RibbonCommandState(UINT command)
     case NOTED_RIBBON_SHAPE_DASH:
     case NOTED_RIBBON_SHAPE_ROTATE:
     case NOTED_RIBBON_SHAPE_FIT:
-    case NOTED_RIBBON_SHAPE_EDIT:
     case NOTED_RIBBON_SHAPE_DELETE:
         return RibbonTextNote() && ShapesHasSelection(RibbonTextNote()->shapes) ? on : 0;
+    case NOTED_RIBBON_SHAPE_EDIT: {
+        /* a floating picture, or one picture selected in the text */
+        Note *note = RibbonTextNote();
+        HWND editor = RibbonTextEditor();
+        if (!note || note->sealed) return 0;
+        if (ShapesHasSelection(note->shapes)) return on;
+        CHARRANGE selection = { 0, 0 };
+        if (editor) SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+        WCHAR one[2] = { 0 };
+        TEXTRANGEW range = { selection, one };
+        return editor && selection.cpMax == selection.cpMin + 1 &&
+               SendMessageW(editor, EM_GETTEXTRANGE, 0, (LPARAM)&range) == 1 && one[0] == 0xFFFC ? on : 0;
+    }
     case NOTED_RIBBON_DRAW_TEXT:
     case NOTED_RIBBON_SHAPE_COLOR:
     case NOTED_RIBBON_SPELLING:
@@ -16363,6 +18103,7 @@ static UINT RibbonCommandState(UINT command)
     case NOTED_RIBBON_ALIGN_CENTER:
     case NOTED_RIBBON_ALIGN_RIGHT:
     case NOTED_RIBBON_BULLETS:
+    case NOTED_RIBBON_NUMBERED:
         return RibbonFormatState(command);
     case NOTED_RIBBON_LIVE_SPELL:
         return on | (g_live_spell ? NOTED_RIBBON_CHECKED : 0);
@@ -16455,9 +18196,15 @@ static BOOL HandleRibbonCommand(HWND window, UINT command)
         FlushPaneToNote();
         HandleCommand(window, IDM_SAVE);
         break;
-    case NOTED_RIBBON_IMPORT:
-        HandleCommand(window, IDM_IMPORT_NOTE);
+    case NOTED_RIBBON_IMPORT: {
+        HMENU menu = CreatePopupMenu();
+        if (!menu) break;
+        AppendMenuW(menu, MF_STRING, IDM_IMPORT_NOTE, L"A text or RTF file\x2026");
+        AppendMenuW(menu, MF_STRING, IDM_IMPORT_ONENOTE, L"From OneNote (notebooks, sections and pages)\x2026");
+        UINT pick = TrackRibbonMenu(window, menu);
+        if (pick) HandleCommand(window, pick);
         break;
+    }
     case NOTED_RIBBON_EXPORT:
     case NOTED_RIBBON_EMAIL:
         if (count == 1 && chosen[0]->sealed &&
@@ -16532,6 +18279,52 @@ static BOOL HandleRibbonCommand(HWND window, UINT command)
     case NOTED_RIBBON_BULLETS:
         RibbonFormatCommand(IDM_BULLETS);
         break;
+    case NOTED_RIBBON_NUMBERED: {
+        Note *note = RibbonTextNote();
+        HWND editor = note ? (g_notebook_view && note == g_pane_note ? g_pane_editor : note->editor) : NULL;
+        PARAFORMAT2 paragraph = { 0 };
+        paragraph.cbSize = sizeof(paragraph);
+        if (editor) SendMessageW(editor, EM_GETPARAFORMAT, 0, (LPARAM)&paragraph);
+        HMENU menu = CreatePopupMenu();
+        if (!menu) break;
+        AppendListKinds(menu, editor ? ListKindOf(&paragraph) : LIST_OFF);
+        UINT pick = TrackRibbonMenu(window, menu);
+        if (pick) RibbonFormatCommand(pick);
+        break;
+    }
+    case NOTED_RIBBON_INDENT:
+        RibbonFormatCommand(IDM_INDENT);
+        break;
+    case NOTED_RIBBON_OUTDENT:
+        RibbonFormatCommand(IDM_OUTDENT);
+        break;
+    case NOTED_RIBBON_STYLES: {
+        HMENU menu = CreatePopupMenu();
+        if (!menu) break;
+        AppendMenuW(menu, MF_STRING, IDM_STYLE_H1, L"Heading 1\tCtrl+Alt+1");
+        AppendMenuW(menu, MF_STRING, IDM_STYLE_H2, L"Heading 2\tCtrl+Alt+2");
+        AppendMenuW(menu, MF_STRING, IDM_STYLE_H3, L"Heading 3\tCtrl+Alt+3");
+        AppendMenuW(menu, MF_STRING, IDM_STYLE_NORMAL, L"Normal text\tCtrl+Alt+0");
+        AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(menu, MF_STRING, IDM_CLEAR_FORMAT, L"Clear formatting\tCtrl+Space");
+        UINT style = TrackRibbonMenu(window, menu);
+        if (style) RibbonFormatCommand(style);
+        break;
+    }
+    case NOTED_RIBBON_TABLE: {
+        Note *table_note = RibbonTextNote();
+        HWND table_editor = RibbonTextEditor();
+        if (!table_note || !table_editor) break;
+        ShowTableMenu(window, table_editor, FALSE);
+        if (NoteExists(table_note)) FindEditorChanged(table_editor);
+        break;
+    }
+    case NOTED_RIBBON_FIND:
+        if (RibbonTextEditor()) OpenFindInNote(RibbonTextEditor(), FALSE);
+        break;
+    case NOTED_RIBBON_PRINT:
+        HandleCommand(window, IDM_PRINT_NOTE);
+        break;
     case NOTED_RIBBON_PASTE:
         HandleCommand(window, IDM_PASTE);
         break;
@@ -16544,9 +18337,21 @@ static BOOL HandleRibbonCommand(HWND window, UINT command)
     case NOTED_RIBBON_SELECT_ALL:
         HandleCommand(window, IDM_SELECT_ALL);
         break;
-    case NOTED_RIBBON_SEARCH:
-        HandleCommand(window, IDM_FOCUS_SEARCH);
+    case NOTED_RIBBON_SEARCH: {
+        /* one Search: every note, or just the open note (with Replace) */
+        HMENU menu = CreatePopupMenu();
+        if (!menu) break;
+        UINT in_note = RibbonTextEditor() ? MF_STRING : MF_STRING | MF_GRAYED;
+        AppendMenuW(menu, MF_STRING, IDM_FOCUS_SEARCH, L"Search all notes\tCtrl+E");
+        AppendMenuW(menu, in_note, IDM_FIND_IN_NOTE, L"Find in this note\tCtrl+F");
+        AppendMenuW(menu, in_note | (RibbonTextNote() && RibbonTextNote()->sealed ? MF_GRAYED : 0),
+                    IDM_REPLACE_IN_NOTE, L"Replace in this note\tCtrl+H");
+        SetMenuDefaultItem(menu, IDM_FOCUS_SEARCH, FALSE);
+        UINT pick = TrackRibbonMenu(window, menu);
+        if (pick == IDM_FOCUS_SEARCH) HandleCommand(window, IDM_FOCUS_SEARCH);
+        else if (pick && RibbonTextEditor()) OpenFindInNote(RibbonTextEditor(), pick == IDM_REPLACE_IN_NOTE);
         break;
+    }
     case NOTED_RIBBON_TAGS:
         if (count == 1) EditNoteTags(chosen[0], window);
         else if (count > 1) BulkSetTags(chosen, count, window);
@@ -16700,6 +18505,7 @@ static BOOL HandleRibbonCommand(HWND window, UINT command)
     case NOTED_RIBBON_SHAPE_RECT: RibbonShapeTool(SHAPE_TOOL_RECT); break;
     case NOTED_RIBBON_SHAPE_TRIANGLE: RibbonShapeTool(SHAPE_TOOL_TRIANGLE); break;
     case NOTED_RIBBON_SHAPE_CIRCLE: RibbonShapeTool(SHAPE_TOOL_ELLIPSE); break;
+    case NOTED_RIBBON_SHAPE_STEP: RibbonShapeTool(SHAPE_TOOL_STEP); break;
     case NOTED_RIBBON_SHAPE_BEHIND: RibbonShapeAction(SHAPE_ACTION_BEHIND); break;
     case NOTED_RIBBON_SHAPE_FRONT: RibbonShapeAction(SHAPE_ACTION_FRONT); break;
     case NOTED_RIBBON_SHAPE_DELETE: RibbonShapeAction(SHAPE_ACTION_DELETE); break;
@@ -17874,7 +19680,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous,
         { FVIRTKEY | FCONTROL, 'A', IDM_SELECT_ALL },
         { FVIRTKEY | FCONTROL, 'L', IDM_CHECKLIST },
         { FVIRTKEY | FCONTROL, 'K', IDM_FOCUS_SEARCH },
-        { FVIRTKEY | FCONTROL, 'F', IDM_FOCUS_SEARCH },
+        { FVIRTKEY | FCONTROL, 'F', IDM_FIND_IN_NOTE },
+        { FVIRTKEY | FCONTROL, 'E', IDM_FOCUS_SEARCH },
+        { FVIRTKEY | FCONTROL, 'H', IDM_REPLACE_IN_NOTE },
+        { FVIRTKEY | FCONTROL, 'P', IDM_PRINT_NOTE },
         { FVIRTKEY, VK_F7, NOTED_RIBBON_SPELLING },
         { FVIRTKEY, VK_F11, NOTED_RIBBON_NOTE_ONLY }
     };
@@ -17923,6 +19732,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous,
     MSG message = { 0 };
     int result;
     while ((result = (int)GetMessageW(&message, NULL, 0, 0)) > 0) {
+        if (g_find_dialog && IsDialogMessageW(g_find_dialog, &message)) continue; /* Find / Replace */
         HWND target = GetAncestor(message.hwnd, GA_ROOT);
         if (!target ||
             !TranslateAcceleratorW(target, g_accelerators, &message)) {

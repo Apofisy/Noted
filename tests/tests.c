@@ -11,6 +11,15 @@
 #include "links.h"
 #include "notes_file.h"
 
+/* shapes.c opens a picture in the Drawing board, which the tests do not build */
+BOOL SketchEditFile(HWND owner, const WCHAR *source, int quarter_turns, const WCHAR *destination, int *old_w,
+                    int *old_h, int *new_w, int *new_h)
+{
+    (void)owner; (void)source; (void)quarter_turns; (void)destination;
+    (void)old_w; (void)old_h; (void)new_w; (void)new_h;
+    return FALSE;
+}
+
 static int g_failed, g_checks;
 #define CHECK(cond) do { ++g_checks; if (!(cond)) { ++g_failed; printf("FAIL line %d: %s\n", __LINE__, #cond); } } while (0)
 
@@ -377,6 +386,10 @@ static void TestNotesFile(void)
 
 /* tests_pixels.cpp: the pixel tools of the picture editor and the Drawing board */
 int RunPixelTests(int *checks);
+/* tests_tables.c: tables in a note, CSV and Excel files */
+int RunTableTests(int *checks);
+/* tests_onenote.c: OneNote pages and notebooks brought in as notes */
+int RunOneNoteTests(int *checks);
 
 int wmain(void)
 {
@@ -391,6 +404,18 @@ int wmain(void)
         int pixel_failed = RunPixelTests(&pixel_checks);
         g_checks += pixel_checks;
         g_failed += pixel_failed;
+    }
+    {
+        int table_checks = 0;
+        int table_failed = RunTableTests(&table_checks);
+        g_checks += table_checks;
+        g_failed += table_failed;
+    }
+    {
+        int onenote_checks = 0;
+        int onenote_failed = RunOneNoteTests(&onenote_checks);
+        g_checks += onenote_checks;
+        g_failed += onenote_failed;
     }
     printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

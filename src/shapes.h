@@ -23,7 +23,8 @@ enum {
     SHAPE_TOOL_RECT,
     SHAPE_TOOL_TRIANGLE,
     SHAPE_TOOL_ELLIPSE,
-    SHAPE_TOOL_PEN /* freehand, recognised as a line, arrow, box, triangle or circle */
+    SHAPE_TOOL_PEN, /* freehand, recognised as a line, arrow, box, triangle or circle */
+    SHAPE_TOOL_STEP /* a click puts a numbered circle: 1, 2, 3... */
 };
 
 enum { SHAPE_ACTION_DELETE = 1, SHAPE_ACTION_BEHIND, SHAPE_ACTION_FRONT, SHAPE_ACTION_SQUARE, SHAPE_ACTION_TOPBOTTOM,
@@ -61,6 +62,8 @@ BOOL ShapesAction(ShapeSet *set, int action, HWND editor);
  * the text formatting changed. */
 BOOL ShapesWrapApply(HWND editor, ShapeSet *set);
 BOOL ShapesHasSelection(ShapeSet *set);
+/* The numbered steps 1, 2, 3... again, closing the gaps (after one was deleted). */
+void ShapesRenumberSteps(ShapeSet *set);
 /* How far down the lowest shape reaches (page coordinates), 0 when there are none. */
 int ShapesLowestBottom(ShapeSet *set);
 /* The cursor over a rotate handle (a small circular arrow). */
