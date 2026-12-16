@@ -8,6 +8,10 @@ it does not use Stickies code or assets.
 Made by - Apofisy -. Built with AI: the code was written by Claude (Anthropic).
 The same credit is in Help > About.
 
+**[Download Noted 1.1.0](https://github.com/Apofisy/Noted/releases/latest)** (installer or portable, free)  ·  [Website](https://apofisy.github.io/Noted/)  ·  [Roadmap](ROADMAP.md)  ·  [Questions and ideas](https://github.com/Apofisy/Noted/discussions)
+
+![Typing a list in Noted: a heading, numbered items with a lettered sub-list, and to-dos, all formatted as they are typed](docs/screenshots/lists-demo.gif)
+
 ## Screenshots
 
 **The notebook:** branches, groups and pages on the left, the page on the right, with headings, numbered and lettered lists, to-dos, a table and a picture.

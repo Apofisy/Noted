@@ -1,0 +1,43 @@
+name: Something does not work
+description: Report a bug in Noted.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time. Please **do not paste private notes** here: a few made-up words that show the problem are enough.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+      placeholder: "1. I opened a note\n2. I typed \"1. \" at the start of a line\n3. ..."
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Noted version
+      description: Help > About shows it.
+      placeholder: "1.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Which edition?
+      options:
+        - Installed (Noted-Setup.exe)
+        - Portable (Noted-Portable.exe)
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: "Windows 11 24H2"
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: A screenshot helps a lot (again, nothing private in it).
