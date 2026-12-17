@@ -63,6 +63,7 @@ struct ShapeSet {
     int redo_count;
     BOOL last_was_shape; /* the last change made to the note was a shape change */
     BOOL tracked;        /* the text length below is valid */
+    BOOL fresh;          /* the shapes were tied just before the edit that is happening now */
     int tracked_width;   /* the editor width the shapes were tied at (a different width wraps the text differently) */
     LONG text_len;       /* length of the text when the shapes were last tied to it */
 };
@@ -264,9 +265,16 @@ static void AttachShape(HWND editor, Shape *s)
     POINT scroll = { 0, 0 };
     SendMessageW(editor, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
     RECT box = BoxOf(s);
-    POINTL at = { 2, box.top - scroll.y };
-    if (at.y < 0) at.y = 0;
-    LRESULT cp = SendMessageW(editor, EM_CHARFROMPOS, 0, (LPARAM)&at);
+    /* the last line that starts at or above the shape's top (the shape may be far below what is on
+     * screen, so the lines are searched instead of asking what is under a point) */
+    int low = 0, high = (int)SendMessageW(editor, EM_GETLINECOUNT, 0, 0) - 1;
+    while (low < high) {
+        int middle = (low + high + 1) / 2;
+        LONG start = (LONG)SendMessageW(editor, EM_LINEINDEX, (WPARAM)middle, 0);
+        if (start >= 0 && PageYOf(editor, start, scroll.y) <= box.top) low = middle;
+        else high = middle - 1;
+    }
+    LRESULT cp = SendMessageW(editor, EM_LINEINDEX, (WPARAM)low, 0);
     if (cp < 0) {
         s->anchor_cp = -1;
         return;
@@ -299,12 +307,29 @@ static void TrackText(HWND editor, ShapeSet *set)
     }
 }
 
+/* Right before the text may change: tie every shape to the line it is on now. Ties made earlier
+ * cannot be trusted - Noted adds empty lines under the text so that shapes can be scrolled to, and
+ * wrapping moves lines - and with an old tie, deleting a line above a picture pushed the picture down. */
+static void RetieBeforeEdit(HWND editor, ShapeSet *set)
+{
+    int width = 0;
+    if (!set || !set->first || g_drag != DRAG_NONE || !EditorReady(editor, &width)) return;
+    for (Shape *s = set->first; s; s = s->next) AttachShape(editor, s);
+    set->text_len = TextLength(editor);
+    set->tracked = TRUE;
+    set->tracked_width = width;
+    set->fresh = TRUE;
+}
+
 BOOL ShapesTextChanged(HWND editor, ShapeSet *set)
 {
     if (!set || !set->first) return FALSE;
     int width = 0;
     if (!EditorReady(editor, &width)) return FALSE;
-    if (set->tracked && width != set->tracked_width) {
+    /* (an edit can itself show or hide the scrollbar and so change the width: ties made just before it still hold) */
+    BOOL fresh = set->fresh;
+    set->fresh = FALSE;
+    if (set->tracked && !fresh && width != set->tracked_width) {
         /* the editor changed width: the text wraps differently now. Tie the shapes again where they are. */
         set->tracked = FALSE;
         for (Shape *w = set->first; w; w = w->next) w->anchor_cp = -1;
@@ -313,6 +338,7 @@ BOOL ShapesTextChanged(HWND editor, ShapeSet *set)
         TrackText(editor, set);
         return FALSE;
     }
+    set->tracked_width = width;
     LONG length = TextLength(editor);
     LONG delta = length - set->text_len;
     set->text_len = length;
@@ -2248,6 +2274,12 @@ void ShapesClipboardHook(HWND editor, ShapeSet **setp, UINT message, WPARAM wpar
 {
     if (!setp) return;
     ShapeSet *set = *setp;
+    if (!after && (message == WM_KEYDOWN || message == WM_CHAR || message == WM_IME_CHAR ||
+                   message == WM_PASTE || message == WM_CUT || message == WM_CLEAR ||
+                   message == WM_UNDO || message == EM_UNDO || message == EM_REDO ||
+                   message == EM_REPLACESEL)) {
+        RetieBeforeEdit(editor, set);
+    }
     if (message == WM_TIMER && wparam == WRAP_TIMER) {
         KillTimer(editor, WRAP_TIMER);
         if (set && ShapesWrapApply(editor, set)) *changed = TRUE;

@@ -29,6 +29,9 @@ The same credit is in Help > About.
 
 **1.1.0: notes with more structure**
 
+- **Sticky notes:** one click on the title bar shows the menu, and a double click opens the note full screen and back. Dragging the pencil scrollbar follows the mouse (it used to freeze until the mouse stopped), and the title bar no longer shows doubled minimize and pin symbols.
+- **Scrolling reaches the end** of a note whose last line is a picture or big text.
+- **Deleting the space above a floating picture or shape** brings it up with the text, instead of pushing it further down.
 - **Numbered steps on notes.** *Draw → Numbered step* puts a round numbered marker (1, 2, 3 …) wherever you click on a page, in the colour you pick, as on the Drawing board. Drag a step to move it, drag its handle to make it bigger, and delete one to renumber the others.
 - **Numbered and lettered lists.** *Format → Numbered* offers 1. 2. 3., 1) 2) 3), a. b. c., a) b) c), A. B. C., i. ii. iii. and I. II. III. (Ctrl+/ for 1. 2. 3.; they are also in the right-click menu under Paragraph). **Indent** and **Outdent** (Tab and Shift+Tab on a list item, or Alt+Shift+Right/Left) move an item a level: 1. → a. → i., and coming back out carries on the outer count (1. 2. *a. b.* 3.).
 - **Lists start as you type, with the spacing done for you.** Type `1. `, `1) `, `a. `, `a) `, `A. `, `i. `, `- `, `* ` or `[] ` at the start of a line and it becomes that kind of list or a to-do. Every list and to-do keeps an even gap after its mark and a hanging indent, so a long item wraps under its own words, not under the number or box. Enter starts the next item (to-dos too); Enter on an empty item ends the list (in a sub-list, it goes back a level first), and Backspace at the start of an item takes its number off.

@@ -57,6 +57,7 @@
 #define ID_SAVE_TIMER 1
 #define ID_PICKER_SHADE_TIMER 2
 #define ID_NOTE_SCROLL_TIMER 3
+#define ID_NOTE_MENU_TIMER 0x4E4D
 #define PENCIL_CLASS L"NotedPencilScrollbar"
 #define TITLE_BUTTONS_CLASS L"NotedTitleButtons"
 #define PENCIL_BAR_WIDTH 18      /* expanded (hovered) width */
@@ -1223,6 +1224,7 @@ static void SetNoteRolled(Note *note, BOOL rolled)
         if (!note->menu_visible) return;
     }
 
+    if (rolled && IsZoomed(note->window)) ShowWindow(note->window, SW_RESTORE);
     RECT rect;
     GetWindowRect(note->window, &rect);
     if (rolled) {
@@ -1368,7 +1370,7 @@ static void MinimizeNoteToTaskbar(Note *note)
     if (!note || !note->window || note->hidden || IsIconic(note->window)) {
         return;
     }
-    GetWindowRect(note->window, &note->normal_rect);
+    if (!IsZoomed(note->window)) GetWindowRect(note->window, &note->normal_rect);
     note->taskbar_mode = TRUE;
     ShowWindow(note->window, SW_HIDE);
     SetNoteTaskbarStyle(note, TRUE);
@@ -1495,7 +1497,10 @@ static BOOL CreateNoteWindow(Note *note)
 
     note->window = CreateWindowExW(
         g_notes_in_taskbar ? WS_EX_APPWINDOW : WS_EX_TOOLWINDOW, NOTE_CLASS, L"Noted",
-        WS_OVERLAPPEDWINDOW, note->x, note->y, note->width,
+        /* No native minimize or maximize: Windows draws them as soon as the note shows in the
+         * taskbar, underneath Noted's own minimize and pin, and each looked like two symbols. */
+        WS_OVERLAPPEDWINDOW & ~(DWORD)(WS_MINIMIZEBOX | WS_MAXIMIZEBOX),
+        note->x, note->y, note->width,
         note->expanded_height,
         NULL, note->menu, g_instance, note);
     if (!note->window) {
@@ -2382,7 +2387,7 @@ static BOOL SaveAllNotes(HWND owner, BOOL report_error)
         }
         RECT rect = { 0, 0, 0, 0 };
         if (note->window) {
-            if (IsIconic(note->window)) rect = note->normal_rect;
+            if (IsIconic(note->window) || IsZoomed(note->window)) rect = note->normal_rect;
             else GetWindowRect(note->window, &rect);
         }
         int width = rect.right - rect.left;
@@ -6184,6 +6189,41 @@ static BOOL CheckboxCursor(HWND editor, LPARAM lparam)
 
 /* The wheel scrolls by pixels, not by whole lines: a line holding a tall picture is as high as the picture, and
  * scrolling by lines would jump past it without ever showing its middle. */
+/* Where the last line of the text ends, in the editor's client coordinates (it may be far below
+ * the visible part). The position of a character is the top of its line, and a line holding a
+ * picture or big text is much taller than an ordinary one, so the control is asked for the bottom. */
+static int EditorLastLineBottom(HWND editor, int fallback)
+{
+    static const GUID text_document = { 0x8CC497C0, 0xA1DF, 0x11CE,
+                                        { 0x80, 0x98, 0x00, 0xAA, 0x00, 0x47, 0xBE, 0x5D } };
+    IUnknown *ole = NULL;
+    if (!SendMessageW(editor, EM_GETOLEINTERFACE, 0, (LPARAM)&ole) || !ole) return fallback;
+    int bottom = fallback;
+    ITextDocument *document = NULL;
+    if (SUCCEEDED(ole->lpVtbl->QueryInterface(ole, &text_document, (void **)&document)) && document) {
+        GETTEXTLENGTHEX measure = { GTL_NUMCHARS | GTL_PRECISE, 1200 };
+        LONG length = (LONG)SendMessageW(editor, EM_GETTEXTLENGTHEX, (WPARAM)&measure, 0);
+        LONG line = (LONG)SendMessageW(editor, EM_EXLINEFROMCHAR, 0, length < 0 ? 0 : length);
+        LONG first = (LONG)SendMessageW(editor, EM_LINEINDEX, (WPARAM)line, 0);
+        if (first < 0) first = 0;
+        if (length - first > 400) first = length - 400;
+        for (LONG cp = first; cp < length; ++cp) {
+            ITextRange *range = NULL;
+            if (FAILED(document->lpVtbl->Range(document, cp, cp + 1, &range)) || !range) continue;
+            long x = 0, y = 0;
+            /* start of the character, bottom of its box, client coordinates, even when off screen */
+            if (range->lpVtbl->GetPoint(range, tomStart | TA_BOTTOM | 256 | 512, &x, &y) == S_OK &&
+                (int)y > bottom) {
+                bottom = (int)y;
+            }
+            range->lpVtbl->Release(range);
+        }
+        document->lpVtbl->Release(document);
+    }
+    ole->lpVtbl->Release(ole);
+    return bottom;
+}
+
 static void ScrollEditorByWheel(HWND editor, WPARAM wparam)
 {
     UINT wheel_lines = 3;
@@ -6201,7 +6241,7 @@ static void ScrollEditorByWheel(HWND editor, WPARAM wparam)
     LONG length = (LONG)SendMessageW(editor, EM_GETTEXTLENGTHEX, (WPARAM)&measure, 0);
     POINTL end = { 0, 0 };
     SendMessageW(editor, EM_POSFROMCHAR, (WPARAM)&end, length < 0 ? 0 : length);
-    int content_bottom = position.y + (int)end.y + 26;
+    int content_bottom = position.y + EditorLastLineBottom(editor, (int)end.y + 18) + 8;
     int farthest = content_bottom - client.bottom;
     int wanted = position.y + step;
     if (step > 0 && wanted > farthest) wanted = farthest > position.y ? farthest : position.y;
@@ -13737,6 +13777,8 @@ static void SyncPencilScrollbar(Note *note, BOOL force)
         }
         max = ComputeMaxScroll(note, lines, absolute, last.y, page, picture_height);
         if (native_max > 0 && native_max + PENCIL_BOTTOM_PADDING > max) max = native_max + PENCIL_BOTTOM_PADDING;
+        int real_end = pos + EditorLastLineBottom(note->editor, last.y) + 8 - page;
+        if (real_end > max) max = real_end;
         /* Ask the editor where its real end is: scroll as far as it allows, read where it stopped,
          * and go back. This counts pictures however they were put into the note. */
         static BOOL measuring;
@@ -13906,9 +13948,10 @@ static void PaintPencilScrollbar(HWND window, Note *note, HDC dc)
             if (note->scroll_max > 0) {
                 int top, length;
                 PencilGeometry(note, height, &top, &length);
-                PencilLine(graphics, 0x22000000, 1.0f, cx, 2, cx, height - 2);
-                PencilLine(graphics, 0x99444444, 1.5f, cx, 2,
-                           cx, top + length);
+                if (top > 2) PencilLine(graphics, 0x22000000, 1.0f, cx, 2, cx, top);
+                if (top + length < height - 2) {
+                    PencilLine(graphics, 0x99444444, 1.5f, cx, top + length, cx, height - 2);
+                }
                 int hw = 3 + (width - PENCIL_BAR_MIN_WIDTH) * 3 /
                                  (PENCIL_BAR_WIDTH - PENCIL_BAR_MIN_WIDTH);
                 if (hw < 3) hw = 3;
@@ -13939,9 +13982,16 @@ static void DragPencilTo(Note *note, int mouse_y)
     int pos = span > 0
                   ? (int)((long long)new_top * note->scroll_max / span) : 0;
     POINT target = { 0, pos };
-    SendMessageW(note->editor, EM_SETSCROLLPOS, 0, (LPARAM)&target);
     note->scroll_pos = pos;
+    /* The pencil first, so it follows the hand even when the text takes a moment (a big picture). */
     InvalidateRect(note->scrollbar, NULL, FALSE);
+    UpdateWindow(note->scrollbar);
+    SendMessageW(note->editor, EM_SETSCROLLPOS, 0, (LPARAM)&target);
+    /* Painted now: Windows leaves a repaint until no mouse movement is waiting, so while the pencil
+     * was being dragged it stood still and only caught up with the hand once the mouse stopped. */
+    InvalidateRect(note->scrollbar, NULL, FALSE);
+    UpdateWindow(note->editor);
+    UpdateWindow(note->scrollbar); /* last: painting the text can touch the strip the pencil is on */
 }
 
 static LRESULT CALLBACK PencilScrollProc(HWND window, UINT message,
@@ -14442,6 +14492,12 @@ static LRESULT CALLBACK NoteWindowProc(HWND window, UINT message,
             SyncPencilScrollbar(note, FALSE);
             return 0;
         }
+        if (wparam == ID_NOTE_MENU_TIMER) {
+            /* One click on the title bar, and no second click came to make it a double click. */
+            KillTimer(window, ID_NOTE_MENU_TIMER);
+            if (note) SetNoteMenuVisible(note, TRUE);
+            return 0;
+        }
         break;
     case WM_INITMENUPOPUP: {
         LRESULT result = DefWindowProcW(window, message, wparam, lparam);
@@ -14500,6 +14556,23 @@ static LRESULT CALLBACK NoteWindowProc(HWND window, UINT message,
                 note->caption_click_tick = now;
                 note->caption_mouse_down = TRUE;
                 note->caption_mouse_moved = FALSE;
+                if (!note->menu_visible) {
+                    /* This click is for the menu, so it does not count towards a slow-click rename.
+                     * Windows returns from here once the button is let go or the note was dragged;
+                     * the menu comes out only for a click in place, and only after the time in
+                     * which a second click would have made it a double click (full screen). */
+                    RECT before, after;
+                    GetWindowRect(window, &before);
+                    LRESULT result = DefWindowProcW(window, message, wparam, lparam);
+                    GetWindowRect(window, &after);
+                    note->caption_click_pending = FALSE;
+                    note->caption_mouse_down = FALSE;
+                    note->caption_mouse_moved = FALSE;
+                    if (EqualRect(&before, &after)) {
+                        SetTimer(window, ID_NOTE_MENU_TIMER, GetDoubleClickTime() + 30, NULL);
+                    }
+                    return result;
+                }
             } else {
                 note->caption_click_pending = FALSE;
             }
@@ -14516,10 +14589,17 @@ static LRESULT CALLBACK NoteWindowProc(HWND window, UINT message,
             note->caption_click_pending = FALSE;
             note->caption_mouse_down = FALSE;
             note->caption_mouse_moved = FALSE;
-            if (!note->menu_visible) {
-                SetNoteMenuVisible(note, TRUE);
-                return 0;
+            KillTimer(window, ID_NOTE_MENU_TIMER);
+            /* Full screen and back. Done here: the note has no native maximize button. */
+            if (!note->rolled) {
+                if (IsZoomed(window)) {
+                    ShowWindow(window, SW_RESTORE);
+                } else {
+                    GetWindowRect(window, &note->normal_rect);
+                    ShowWindow(window, SW_MAXIMIZE);
+                }
             }
+            return 0;
         }
         break;
     case WM_GETMINMAXINFO:
@@ -14535,6 +14615,18 @@ static LRESULT CALLBACK NoteWindowProc(HWND window, UINT message,
         return 0;
     case WM_SIZE:
         if (wparam == SIZE_MINIMIZED) return 0;
+        if (wparam == SIZE_MAXIMIZED && note && note->editor && !note->rolled) {
+            /* Full screen is for now only: the size the note is saved with stays as it was. */
+            RECT client;
+            GetClientRect(window, &client);
+            SetWindowPos(note->editor, NULL, 0, 0, client.right, client.bottom,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            if (note->scrollbar) {
+                PositionPencilBar(note);
+                SyncPencilScrollbar(note, TRUE);
+            }
+            return 0;
+        }
         if (note && note->taskbar_mode) {
             /* Restored from the taskbar: go back to a button-less tool window. */
             PostMessageW(window, WM_NOTED_RESTORE_STYLE, 0, 0);
