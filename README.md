@@ -24,9 +24,9 @@
 | ⏰ **Reminders** | One-off or repeating |
 | 🔒 **Locked notes** | Password protected, encrypted with AES-256 |
 | 💾 **Safe** | Automatic backups, version history and a Trash |
+| 🎞️ **GIFs** | Draw on a GIF while it plays, or edit it frame by frame |
 | 📥 **OneNote import** | Bring your notebooks with you |
-
-Coming in 1.2.0: the interface in **8 languages**, and **drawing on GIFs**, including frame by frame. See [What's new](CHANGELOG.md).
+| 🌍 **8 languages** | English, Deutsch, Español, Français, Italiano, Português, 简体中文, हिन्दी |
 
 ## Screenshots
 

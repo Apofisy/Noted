@@ -1,12 +1,10 @@
 # What's new in Noted
 
-[1.2.0](#120--coming-soon) · [1.1.0](#110--16-december-2026) · [1.0.1](#101--13-december-2026) · [1.0](#10--6-december-2026)
+[1.2.0](#120--17-december-2026) · [1.1.0](#110--16-december-2026) · [1.0.1](#101--13-december-2026) · [1.0](#10--6-december-2026)
 
 ---
 
-## 1.2.0 · coming soon
-
-In the source code now; the download will follow.
+## [1.2.0](https://github.com/Apofisy/Noted/releases/tag/v1.2.0) · 17 December 2026
 
 ### ✨ New
 - **8 languages:** English, German, Spanish, French, Italian, Portuguese, Chinese (Simplified) and Hindi.
