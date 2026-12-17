@@ -1304,6 +1304,11 @@ static void SetNoteMenuVisible(Note *note, BOOL visible)
         return;
     }
 
+    /* Full screen has nowhere to slide to, so there the menu stays out while you click in the text. */
+    if (!visible && IsZoomed(note->window)) return;
+
+    POINT text_before = { 0, 0 };
+    ClientToScreen(note->window, &text_before);
     note->menu_update = TRUE;
     note->menu_visible = visible;
     SetMenu(note->window, visible ? note->menu : NULL);
@@ -1319,6 +1324,29 @@ static void SetNoteMenuVisible(Note *note, BOOL visible)
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
                      SWP_FRAMECHANGED);
     DrawMenuBar(note->window);
+
+    if (!note->rolled && !IsZoomed(note->window) && !IsIconic(note->window) &&
+        IsWindowVisible(note->window)) {
+        /* The title bar moves to make or take the menu's room, so the text stays where it is:
+         * otherwise it jumps under the pointer and a click lands on another line. */
+        POINT text_after = { 0, 0 };
+        ClientToScreen(note->window, &text_after);
+        int shift = text_after.y - text_before.y;
+        RECT rect;
+        GetWindowRect(note->window, &rect);
+        if (shift > 0) { /* the menu came out: up, but never off the top of the screen */
+            MONITORINFO monitor = { sizeof(monitor) };
+            if (GetMonitorInfoW(MonitorFromWindow(note->window, MONITOR_DEFAULTTONEAREST), &monitor)) {
+                int room = rect.top - monitor.rcWork.top;
+                if (shift > room) shift = room > 0 ? room : 0;
+            }
+        }
+        if (shift != 0) {
+            SetWindowPos(note->window, NULL, rect.left, rect.top - shift,
+                         rect.right - rect.left, rect.bottom - rect.top + shift,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
 
     if (note->rolled) {
         RECT rect;
@@ -2389,6 +2417,9 @@ static BOOL SaveAllNotes(HWND owner, BOOL report_error)
         if (note->window) {
             if (IsIconic(note->window) || IsZoomed(note->window)) rect = note->normal_rect;
             else GetWindowRect(note->window, &rect);
+        }
+        if (note->window && !note->menu_visible && !note->rolled) {
+            rect.top -= GetSystemMetrics(SM_CYMENU);
         }
         int width = rect.right - rect.left;
         int height = note->rolled ? note->expanded_height : rect.bottom - rect.top;
@@ -14760,7 +14791,7 @@ static LRESULT CALLBACK NoteWindowProc(HWND window, UINT message,
         }
         return 0;
     case WM_MOVE:
-        if (note && IsIconic(window)) return 0;
+        if (note && (IsIconic(window) || note->menu_update)) return 0;
         if (note && note->caption_mouse_down) {
             note->caption_mouse_moved = TRUE;
             note->caption_click_pending = FALSE;

@@ -30,6 +30,7 @@ The same credit is in Help > About.
 **1.1.0: notes with more structure**
 
 - **Sticky notes:** one click on the title bar shows the menu, and a double click opens the note full screen and back. Dragging the pencil scrollbar follows the mouse (it used to freeze until the mouse stopped), and the title bar no longer shows doubled minimize and pin symbols.
+- **Clicking in a sticky note's text puts the cursor where you point** even while the note's menu is showing: the title bar slides to make room for the menu, so the text no longer jumps when the menu closes.
 - **Scrolling reaches the end** of a note whose last line is a picture or big text.
 - **Deleting the space above a floating picture or shape** brings it up with the text, instead of pushing it further down.
 - **Numbered steps on notes.** *Draw → Numbered step* puts a round numbered marker (1, 2, 3 …) wherever you click on a page, in the colour you pick, as on the Drawing board. Drag a step to move it, drag its handle to make it bigger, and delete one to renumber the others.
