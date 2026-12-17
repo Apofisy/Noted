@@ -21,8 +21,7 @@ Have an idea, or want something moved up? Open an [idea](https://github.com/Apof
 
 - Sync between PCs through a folder you choose (OneDrive, Dropbox, a USB stick), with no account and no server.
 - Export a notebook as Markdown or HTML.
-- Translations.
 
 ## Done recently
 
-See [Recent changes](README.md#recent-changes) in the README.
+See [What's new](CHANGELOG.md).
