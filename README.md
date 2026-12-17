@@ -193,7 +193,7 @@ the note it affects.
   buttons grouped by task (hover any button for a tooltip):
   - **File**: new, save, import, export, email draft, back up, restore,
     backup folder, start with Windows, global hotkeys, exit
-  - **Home**: new/rename/pin/delete, **Add update**, time stamp, to-do,
+  - **Home**: new/rename/pin/delete, time stamp, to-do,
     highlight, bullets, clipboard, search and tags
   - **Format**: font, bigger/smaller, size, bold, italic, underline,
     strikethrough, text colour, highlight, align left/center/right, bullets,
@@ -219,10 +219,9 @@ the note it affects.
   - **View**: notebook or list layout, show/hide all notes, dark mode
   - **Help**: keyboard shortcuts, about
 
-  Organize, Remind, Tags, Delete and **Add update** act on *every* selected
-  note (Ctrl+click or Shift+click in the list), so a batch of notes can be
-  updated in one step. **Add update** appends one `[date time] text` line to
-  each selected note. Toggles such as Pin, On top and Daily turn the setting
+  Organize, Remind, Tags and Delete act on *every* selected note (Ctrl+click
+  or Shift+click in the list), so a batch of notes can be changed in one
+  step. Toggles such as Pin, On top and Daily turn the setting
   on for all selected notes, or off when they all have it already. The tab
   strip shows how many notes are selected. Double-click a tab (or use the
   arrow on the right) to hide the ribbon; the mouse wheel over the tabs

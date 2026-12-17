@@ -8,6 +8,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <wchar.h>
+#include "i18n.h"
 
 #ifdef _MSC_VER
 #include "gdiplus_c_shim.h"
@@ -163,11 +164,11 @@ static void Paint(HWND window, Picker *p)
     SetTextColor(memory, p->colors.text);
     const WCHAR *label = (p->hot >= 0 && p->hot < EMOJI_COUNT) ? kNames[p->hot] : L"Pick an emoji";
     if (p->hot < 0) SetTextColor(memory, p->colors.muted);
-    DrawTextW(memory, label, -1, &name, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    I18nDrawText(memory, label, -1, &name, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     SetTextColor(memory, p->colors.accent);
     RECT link = p->link;
-    DrawTextW(memory, L"More emoji  (Win + .)", -1, &link,
+    I18nDrawText(memory, L"More emoji  (Win + .)", -1, &link,
               DT_RIGHT | DT_VCENTER | DT_SINGLELINE | (p->hot == EMOJI_COUNT ? 0 : 0));
     if (p->hot == EMOJI_COUNT) {
         HPEN under = CreatePen(PS_SOLID, 1, p->colors.accent);

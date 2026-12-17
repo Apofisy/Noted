@@ -63,6 +63,19 @@ BOOL SketchEditPicture(HWND owner, const BYTE *bytes, size_t size, int quarter_t
 BOOL SketchEditFile(HWND owner, const WCHAR *source, int quarter_turns, const WCHAR *destination, int *old_w,
                     int *old_h, int *new_w, int *new_h);
 
+/* The board for drawing over an animated picture. `gif` is shown underneath and never changed; only what is drawn
+ * is saved, as a see-through PNG at `destination`, the size of the picture. `overlay` is the drawing from last time,
+ * or NULL. Returns TRUE when the user saved; `empty` is set when nothing is left of the drawing (no file is written). */
+BOOL SketchEditOverlay(HWND owner, const WCHAR *gif, int quarter_turns, const WCHAR *overlay, const WCHAR *destination,
+                       BOOL *empty);
+
+/* The board frame by frame, for an animated GIF: a strip of its frames, each with its own drawing. `source` is a
+ * .gif, or the .nfr project of an earlier frame-by-frame edit (the original GIF with the drawings kept apart).
+ * On Save the GIF to show is written to `gif_out` and the project to `project_out`; `no_drawings` is set when
+ * nothing is drawn any more (then `gif_out` is the original GIF and no project is written). */
+BOOL SketchEditFrames(HWND owner, const WCHAR *source, int quarter_turns, const WCHAR *gif_out,
+                      const WCHAR *project_out, BOOL *no_drawings);
+
 /* One ready-made shape (SKETCH_BOX, _CIRCLE, _ARROW or _LINE) in `color`, on a see-through
  * background, as a PNG to put straight into a note. Returns FALSE for other tools. */
 BOOL SketchQuickShape(int tool, COLORREF color, SketchResult *result);

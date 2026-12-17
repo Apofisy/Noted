@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "i18n.h"
 
 namespace {
 
@@ -174,13 +175,13 @@ void FindNext(Review &r)
         SendMessageW(r.editor, EM_EXSETSEL, 0, (LPARAM)&select);
         SendMessageW(r.editor, EM_SCROLLCARET, 0, 0);
         std::wstring heading = r.action == CORRECTIVE_ACTION_DELETE
-                                   ? L"Repeated word:  " + r.word
+                                   ? std::wstring(Tr(L"Repeated word:  ")) + r.word
                                    : r.word;
         SetDlgItemTextW(r.window, ID_WORD, heading.c_str());
         ShowContext(r);
         SendMessageW(list, LB_RESETCONTENT, 0, 0);
         if (r.action == CORRECTIVE_ACTION_DELETE) {
-            SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)L"(delete the repeated word)");
+            SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)Tr(L"(delete the repeated word)"));
         } else if (replacement) {
             SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)replacement);
         } else {
@@ -201,7 +202,7 @@ void FindNext(Review &r)
         if (replacement) CoTaskMemFree(replacement);
         bool any = SendMessageW(list, LB_GETCOUNT, 0, 0) > 0;
         if (any) SendMessageW(list, LB_SETCURSEL, 0, 0);
-        else SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)L"(no suggestions)");
+        else SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)Tr(L"(no suggestions)"));
         EnableButtons(r, true);
         EnableWindow(GetDlgItem(r.window, ID_CHANGE), any);
         EnableWindow(GetDlgItem(r.window, ID_CHANGE_ALL),
@@ -265,7 +266,7 @@ LRESULT CALLBACK ReviewProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             Add(window, L"BUTTON", b.text, WS_TABSTOP, 300, y, 136, 28, b.id, f);
             y += 32;
         }
-        std::wstring language = L"Language: " + r->language_name;
+        std::wstring language = std::wstring(Tr(L"Language: ")) + r->language_name;
         Add(window, L"STATIC", language.c_str(), SS_NOPREFIX, 16, 298, 280, 20,
             ID_LANGUAGE, f);
         Add(window, L"BUTTON", L"Close", WS_TABSTOP, 344, 292, 92, 28, IDCANCEL, f);

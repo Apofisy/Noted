@@ -12,6 +12,18 @@
 #include "notes_file.h"
 
 /* shapes.c opens a picture in the Drawing board, which the tests do not build */
+BOOL SketchEditOverlay(HWND owner, const WCHAR *gif, int quarter_turns, const WCHAR *overlay, const WCHAR *destination,
+                       BOOL *empty)
+{
+    (void)owner; (void)gif; (void)quarter_turns; (void)overlay; (void)destination; (void)empty;
+    return FALSE;
+}
+BOOL SketchEditFrames(HWND owner, const WCHAR *source, int quarter_turns, const WCHAR *gif_out,
+                      const WCHAR *project_out, BOOL *no_drawings)
+{
+    (void)owner; (void)source; (void)quarter_turns; (void)gif_out; (void)project_out; (void)no_drawings;
+    return FALSE;
+}
 BOOL SketchEditFile(HWND owner, const WCHAR *source, int quarter_turns, const WCHAR *destination, int *old_w,
                     int *old_h, int *new_w, int *new_h)
 {
@@ -205,7 +217,17 @@ static void TestShapesText(void)
     }
     ShapesLoadText(&set, "");
     CHECK(!ShapesAny(set));
-    CHECK(ShapesPictureNames(NULL, names, 4) == 0); /* no shapes at all is fine */
+    CHECK(ShapesPictureNames(NULL, names, 4) == 0);
+    {
+        /* a GIF with a drawing on it needs both files */
+        ShapeSet *drawn = NULL;
+        ShapesParse(&drawn, "6|0|1|0|2|10,10|110,90|cat.gif|pic12AB1e.png");
+        CHECK(ShapesPictureNames(drawn, names, 4) == 2 && wcscmp(names[0], L"cat.gif") == 0 &&
+              wcscmp(names[1], L"pic12AB1e.png") == 0);
+        ShapeSet *framed = NULL;
+        ShapesParse(&framed, "6|0|1|0|2|10,10|110,90|pic12AB1f.gif|pic12AB1f.nfr");
+        CHECK(ShapesPictureNames(framed, names, 4) == 2 && wcscmp(names[1], L"pic12AB1f.nfr") == 0);
+    } /* no shapes at all is fine */
     ShapesLoadText(&set, "garbage\n|||\nS|x\n"); /* damaged lines are skipped, not a crash */
     CHECK(1);
 }

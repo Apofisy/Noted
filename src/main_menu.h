@@ -136,7 +136,8 @@ enum {
     NOTED_RIBBON_FIND,          /* find and replace in the open note */
     NOTED_RIBBON_PRINT,
     NOTED_RIBBON_SHAPE_STEP,    /* numbered steps 1, 2, 3 on the note */
-    NOTED_RIBBON_LAST = NOTED_RIBBON_SHAPE_STEP,
+    NOTED_RIBBON_APP_LANGUAGE,  /* the menu with the interface languages */
+    NOTED_RIBBON_LAST = NOTED_RIBBON_APP_LANGUAGE,
     /* Kept for older callers: toggles between notebook and list view. */
     NOTED_RIBBON_VIEW
 };

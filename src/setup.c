@@ -14,7 +14,7 @@
 #include "gdiplus_c_shim.h"
 
 #define APP_NAME L"Noted"
-#define APP_VERSION L"1.1.0"
+#define APP_VERSION L"1.2.0"
 #define APP_AUTHOR L"Apofisy"
 #define UNINSTALL_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Noted"
 #define RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"

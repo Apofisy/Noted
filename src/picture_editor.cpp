@@ -15,6 +15,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "i18n.h"
 
 using namespace Gdiplus;
 
@@ -186,8 +187,8 @@ void UpdateInfo(Editor *e)
 {
     wchar_t text[160];
     size_t n = Count(e->doc);
-    swprintf(text, sizeof(text) / sizeof(text[0]), L"%d x %d pixels.  %s", e->doc.w, e->doc.h,
-             n ? (std::wstring(L"Picked: ") + std::to_wstring(n) + L" pixels").c_str() : L"Nothing picked.");
+    swprintf(text, sizeof(text) / sizeof(text[0]), Tr(L"%d x %d pixels.  %s"), e->doc.w, e->doc.h,
+             n ? (std::wstring(Tr(L"Picked: ")) + std::to_wstring(n) + Tr(L" pixels")).c_str() : Tr(L"Nothing picked."));
     SetDlgItemTextW(e->window, ID_INFO, text);
     RECT r = CanvasRect();
     InvalidateRect(e->window, &r, FALSE);
@@ -456,7 +457,7 @@ LRESULT CALLBACK EditorProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             HMENU menu = CreatePopupMenu();
             for (int i = 0; i < 5; ++i) {
                 wchar_t text[48];
-                swprintf(text, 48, L"Soften the edge by %d pixels", sizes[i]);
+                swprintf(text, 48, Tr(L"Soften the edge by %d pixels"), sizes[i]);
                 AppendMenuW(menu, MF_STRING, (UINT_PTR)(1 + i), text);
             }
             RECT button;
@@ -575,7 +576,7 @@ extern "C" BOOL PictureEditorRun(HWND owner, const WCHAR *source, int quarter_tu
     editor.destination = destination;
     if (!LoadDoc(source, quarter_turns, &editor.doc)) {
         wchar_t note[200];
-        swprintf(note, 200, L"Noted could not open that picture to edit it (code %d).", g_why);
+        swprintf(note, 200, Tr(L"Noted could not open that picture to edit it (code %d)."), g_why);
         MessageBoxW(owner, note, L"Noted", MB_OK | MB_ICONWARNING);
         return FALSE;
     }

@@ -10,4 +10,5 @@
 #define IDR_RIBBON_ICON 500   /* + number: ribbon icons drawn from pictures (500 file path, 501 divider, 502 eraser, 503 number, 504 cover up) */
 #define IDR_PAYLOAD 1        /* in the setup program: the Noted.exe it installs */
 
+#define IDR_TRANSLATIONS 600
 #endif

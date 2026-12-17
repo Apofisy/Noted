@@ -14,6 +14,7 @@
 #include <string.h>
 #include <wchar.h>
 #include <wctype.h>
+#include "i18n.h"
 
 #define LF_NOCASE 1
 #define LF_TRIPLE 2   /* """ and ''' strings */
@@ -681,7 +682,7 @@ WCHAR *ShowCodeDialog(HWND owner, const ReminderColors *colors, BOOL dark_code,
         SetWindowTheme(d.cancel, L"DarkMode_Explorer", NULL);
     }
     for (int i = 0; i < (int)_countof(kLanguages); ++i) {
-        SendMessageW(d.combo, CB_ADDSTRING, 0, (LPARAM)kLanguages[i].name);
+        SendMessageW(d.combo, CB_ADDSTRING, 0, (LPARAM)Tr(kLanguages[i].name));
     }
     SendMessageW(d.combo, CB_SETCURSEL, (WPARAM)d.language, 0);
 

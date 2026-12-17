@@ -24,12 +24,15 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <commctrl.h>
+#include <wincodec.h>
+#pragma comment(lib, "windowscodecs.lib")
 
 #include <math.h>
 #include <stdint.h>
 #include <memory>
 #include <string>
 #include <vector>
+#include "i18n.h"
 
 using namespace Gdiplus;
 
@@ -79,6 +82,11 @@ const wchar_t *const kPlaceShort[7] = { L"", L"In line", L"In line, centred", L"
 const wchar_t *const kPlaceLong[7] = { L"", L"In line with the text", L"In line, in the centre",
                                        L"Floating - in front of the text", L"Floating - behind the text",
                                        L"Floating - text around it", L"Floating - text above and below" };
+/* Set while SketchEditPicture or SketchEditOverlay runs the board on a picture of the note. */
+Bitmap *g_edit_source;
+Bitmap *g_edit_layer;   /* the drawing made over the animated picture last time */
+bool g_edit_overlay;    /* drawing over an animated picture */
+bool g_edit_empty;
 int g_last_placement = 1; /* remembered for the next drawing */
 
 /* The pictures on the buttons (drawn as line art, see DrawIcon). */
@@ -90,7 +98,7 @@ enum Icon {
 
 enum ButtonKind {
     B_TOOL, B_CMD, B_COLOR, B_COLOR1, B_COLOR2, B_COLOR_EDIT, B_SIZE, B_LAYER, B_LAYER_EYE, B_LAYER_CMD,
-    B_ZOOM_OUT, B_ZOOM_IN, B_ZOOM_LABEL, B_PLACE, B_CANCEL, B_INSERT,
+    B_ZOOM_OUT, B_ZOOM_IN, B_ZOOM_LABEL, B_PLACE, B_CANCEL, B_INSERT, B_PLAY, B_FILM, B_FRAME,
 };
 
 /* Commands of the ribbon (B_CMD). */
@@ -164,12 +172,88 @@ enum Drag {
     D_FLOAT_SCALE, D_FLOAT_ROTATE, D_CANVAS_SIZE, D_PAN, D_SIZE_SLIDER, D_TEXT_BOX,
 };
 
+
+/* ---- an animated GIF on the board --------------------------------------------------------------------------- */
+/* The frames of a GIF held in memory, decoded one at a time. */
+struct Anim {
+    std::vector<BYTE> bytes;
+    IStream *stream = nullptr;
+    Bitmap *bmp = nullptr;
+    int count = 1;
+    int quarters = 0;
+    std::vector<int> delay;
+
+    Anim() = default;
+    Anim(const Anim &) = delete;
+    Anim &operator=(const Anim &) = delete;
+    ~Anim()
+    {
+        delete bmp;
+        if (stream) stream->Release();
+    }
+    bool Open(std::vector<BYTE> data, int turns)
+    {
+        bytes.swap(data);
+        quarters = turns & 3;
+        if (bytes.size() < 8) return false;
+        stream = SHCreateMemStream(bytes.data(), (UINT)bytes.size());
+        if (!stream) return false;
+        bmp = Bitmap::FromStream(stream);
+        if (!bmp || bmp->GetLastStatus() != Ok) return false;
+        UINT n = bmp->GetFrameCount(&FrameDimensionTime);
+        count = n < 1 ? 1 : (int)min(n, 5000u);
+        delay.assign((size_t)count, 100);
+        UINT size = bmp->GetPropertyItemSize(PropertyTagFrameDelay);
+        if (size >= sizeof(PropertyItem)) {
+            std::vector<BYTE> buffer(size);
+            PropertyItem *item = reinterpret_cast<PropertyItem *>(buffer.data());
+            if (bmp->GetPropertyItem(PropertyTagFrameDelay, size, item) == Ok)
+                for (int i = 0; i < count && (ULONG)i < item->length / 4; ++i) {
+                    int ms = (int)((const DWORD *)item->value)[i] * 10;
+                    if (ms >= 20) delay[(size_t)i] = ms;
+                }
+        }
+        return true;
+    }
+    /* frame `i` as pixels: as the file has it, or (`turned`) the way up the picture is shown in the note */
+    bool Frame(int i, Pixels &px, int *w, int *h, bool turned);
+};
+
+/* Frame-by-frame editing: what each frame has drawn on it, and the strip of frames. */
+struct Film {
+    std::vector<std::vector<BYTE>> drawing; /* a PNG per frame, the way up it is shown; empty = nothing drawn */
+    std::vector<Pixels> thumb;
+    int cur = 0, first = 0, last = 0; /* the frame on the canvas, and the frames that can be edited */
+    int scroll = 0;
+    bool picking = false;  /* a long GIF: first choose which part to edit */
+    bool selecting = false;
+    int anchor = 0;
+    int onion = 35;        /* how strongly the previous frame shows through, 0..90 % */
+    bool sliding = false;
+    int show = 0;          /* the frame on screen while playing */
+    Pixels show_px;        /* its drawing */
+    Pixels onion_px;       /* the previous frame's drawing */
+    bool had_drawings = false;
+};
+const int STRIP_H = 150, THUMB_W = 96, THUMB_H = 64, THUMB_STEP = 104;
+const int LONG_GIF = 150;
+enum { FB_PLAY, FB_ONION, FB_NEXT, FB_ALL, FB_PART };
+
+Anim *g_edit_anim;
+Film *g_edit_film;
+
 struct Sketch {
+    Anim *anim = nullptr;     /* drawing over an animated GIF */
+    Film *film = nullptr;     /* ... frame by frame */
+    bool playing = false;
+    int play_frame = 0;
+    ULONGLONG next_frame_at = 0;
     HWND window = nullptr;
     HWND tooltip = nullptr;
     size_t tip_count = 0;
     /* document */
     int canvas_w = BLANK_W, canvas_h = BLANK_H;
+    Pixels backdrop;          /* an animated picture being drawn over: shown under the layers, never part of them */
     std::vector<Layer> layers; /* bottom first */
     int active = 0;
     int layer_counter = 0;
@@ -425,6 +509,11 @@ void InvalidateCanvasRect(Sketch &k, RECT r);
 void SetHint(Sketch &k, const wchar_t *text);
 void CommitText(Sketch &k, bool keep);
 void CommitAll(Sketch &k);
+void StopPlaying(Sketch &k);
+void StoreFrame(Sketch &k);
+void LayoutAnim(Sketch &k, const RECT &client);
+void PaintAnimButton(Sketch &k, const Button &b, bool hot);
+void PaintAnimPicture(Sketch &k, Graphics &g, const Button &b);
 
 Layer MakeLayer(const Sketch &k, const std::wstring &name, uint32_t fill)
 {
@@ -1050,7 +1139,7 @@ RECT ViewRect(const Sketch &k)
 {
     RECT client;
     GetClientRect(k.window, &client);
-    return RECT{ 0, TOOLBAR_H, client.right - PANEL_W, client.bottom - FOOTER_H };
+    return RECT{ 0, TOOLBAR_H, client.right - PANEL_W, client.bottom - FOOTER_H - (k.film ? STRIP_H : 0) };
 }
 
 bool InView(const Sketch &k, POINT p)
@@ -1936,8 +2025,18 @@ void CutImage(Sketch &k)
 
 /* ---- Whole-picture changes ------------------------------------------------------------------------------------ */
 /* New canvas size; the old picture goes at (dx, dy). The background grows white, the other layers see-through. */
+/* Over an animated picture the canvas has to stay exactly on the picture. */
+bool CanvasIsFixed(Sketch &k)
+{
+    if (k.backdrop.empty()) return false;
+    SetHint(k, L"You are drawing over a GIF, so the canvas stays the size of the GIF.");
+    MessageBeep(MB_ICONASTERISK);
+    return true;
+}
+
 void ResizeCanvas(Sketch &k, int nw, int nh, int dx, int dy)
 {
+    if (CanvasIsFixed(k)) return;
     nw = max(1, min(MAX_SIDE, nw));
     nh = max(1, min(MAX_SIDE, nh));
     if (nw == k.canvas_w && nh == k.canvas_h && dx == 0 && dy == 0) return;
@@ -1964,6 +2063,7 @@ void ResizeCanvas(Sketch &k, int nw, int nh, int dx, int dy)
 
 void ScaleCanvas(Sketch &k, int nw, int nh)
 {
+    if (CanvasIsFixed(k)) return;
     nw = max(1, min(MAX_SIDE, nw));
     nh = max(1, min(MAX_SIDE, nh));
     if (nw == k.canvas_w && nh == k.canvas_h) return;
@@ -1979,6 +2079,7 @@ void ScaleCanvas(Sketch &k, int nw, int nh)
 
 void TurnWhole(Sketch &k, int quarters)
 {
+    if (CanvasIsFixed(k)) return;
     PushUndo(k);
     int nw = k.canvas_w, nh = k.canvas_h;
     for (Layer &l : k.layers) l.px = std::make_shared<Pixels>(Turned(*l.px, k.canvas_w, k.canvas_h, quarters, &nw, &nh));
@@ -1992,6 +2093,7 @@ void TurnWhole(Sketch &k, int quarters)
 
 void MirrorWhole(Sketch &k, bool left_right)
 {
+    if (CanvasIsFixed(k)) return;
     PushUndo(k);
     for (Layer &l : k.layers) l.px = std::make_shared<Pixels>(Mirrored(*l.px, k.canvas_w, k.canvas_h, left_right));
     ClearMask(k);
@@ -2117,13 +2219,13 @@ void LayerCommand(Sketch &k, int cmd)
     switch (cmd) {
     case LC_NEW:
         PushUndo(k);
-        k.layers.insert(k.layers.begin() + k.active + 1, MakeLayer(k, L"Layer " + std::to_wstring(++k.layer_counter), 0));
+        k.layers.insert(k.layers.begin() + k.active + 1, MakeLayer(k, std::wstring(Tr(L"Layer ")) + std::to_wstring(++k.layer_counter), 0));
         ++k.active;
         break;
     case LC_COPY: {
         PushUndo(k);
         Layer copy = k.layers[(size_t)k.active];
-        copy.name += L" copy";
+        copy.name += Tr(L" copy");
         copy.background = false;
         k.layers.insert(k.layers.begin() + k.active + 1, copy);
         ++k.active;
@@ -2421,7 +2523,7 @@ void Layout(Sketch &k)
         int px = client.right - PANEL_W + 10, pw = PANEL_W - 20;
         int list_top = TOOLBAR_H + 36;
         int cmd_top = footer_top - 2 * 30 - 12;
-        int rows = max(1, (cmd_top - 6 - list_top) / LAYER_ROW_H);
+        int rows = max(1, (cmd_top - 6 - list_top - (k.film ? STRIP_H : k.anim ? LAYER_ROW_H + 6 : 0)) / LAYER_ROW_H);
         int count = (int)k.layers.size();
         int first_max = max(0, count - rows);
         if (k.active != k.layer_seen_active) { /* another layer became the one in use: scroll it into view */
@@ -2443,6 +2545,7 @@ void Layout(Sketch &k)
             add(B_LAYER_CMD, c, cx, cy, cx + bw, cy + 28);
         }
     }
+    if (k.anim) LayoutAnim(k, client);
     /* the status bar */
     int fy0 = footer_top + 6, fy1 = footer_top + FOOTER_H - 6;
     add(B_CMD, C_UNDO, 10, fy0, 42, fy1);
@@ -2462,7 +2565,7 @@ void Layout(Sketch &k)
 
     /* where the canvas is shown */
     int shown_w = max(1, (int)lroundf(k.canvas_w * k.zoom)), shown_h = max(1, (int)lroundf(k.canvas_h * k.zoom));
-    int view_w = client.right - PANEL_W, view_h = client.bottom - TOOLBAR_H - FOOTER_H;
+    int view_w = client.right - PANEL_W, view_h = client.bottom - TOOLBAR_H - FOOTER_H - (k.film ? STRIP_H : 0);
     int left, top;
     if (k.centered) {
         left = shown_w + 2 * PADDING <= view_w ? (view_w - shown_w) / 2 : PADDING;
@@ -2514,7 +2617,7 @@ void Layout(Sketch &k)
             if (!tip || !*tip) continue;
             info.uId = (UINT_PTR)(i + 1);
             info.rect = b.rect;
-            info.lpszText = const_cast<wchar_t *>(tip);
+            info.lpszText = const_cast<wchar_t *>(Tr(tip));
             SendMessageW(k.tooltip, TTM_ADDTOOLW, 0, (LPARAM)&info);
         }
     }
@@ -2744,8 +2847,23 @@ void DrawCanvasPixels(Sketch &k, HDC dc, const RECT &box)
         uint32_t *out = &part[(size_t)y * sw];
         for (int x = 0; x < sw; ++x) {
             uint32_t p = in[x];
+            const Film *film = k.film;
+            if (film && k.playing && film->show_px.size() == k.comp.size()) p = film->show_px[(size_t)(y + sy0) * k.canvas_w + x + sx0];
             unsigned a = p >> 24;
-            out[x] = a == 255 ? p : Blend(Checker(x + sx0, y + sy0), p, a);
+            if (a == 255) {
+                out[x] = p;
+                continue;
+            }
+            uint32_t under = Checker(x + sx0, y + sy0);
+            if (!k.backdrop.empty()) {
+                uint32_t b = k.backdrop[(size_t)(y + sy0) * k.canvas_w + x + sx0];
+                under = Blend(under, b, b >> 24);
+            }
+            if (film && film->onion > 0 && !k.playing && !film->picking && film->onion_px.size() == k.comp.size()) {
+                uint32_t o = film->onion_px[(size_t)(y + sy0) * k.canvas_w + x + sx0];
+                under = Blend(under, o, (o >> 24) * (unsigned)film->onion / 100);
+            }
+            out[x] = Blend(under, p, a);
         }
     }
     BITMAPINFO info = {};
@@ -2949,6 +3067,11 @@ void Paint(Sketch &k, HDC dc)
         RECT panel = { w - PANEL_W, TOOLBAR_H, w, h - FOOTER_H };
         RdFillRect(&panel, C_BAR);
         RdLine(panel.left, panel.top, panel.left, panel.bottom, C_BORDER, 1.0f);
+        if (k.film) {
+            RECT strip = { 0, h - FOOTER_H - STRIP_H, w - PANEL_W, h - FOOTER_H };
+            RdFillRect(&strip, C_BAR);
+            RdLine(0, strip.top, strip.right, strip.top, C_BORDER, 1.0f);
+        }
         RECT title = { panel.left + 12, panel.top + 8, panel.right - 8, panel.top + 30 };
         RdText(L"Layers", &title, UI_FONT, 13.0f, 600, C_TEXT, RD_ALIGN_LEFT);
         bool area = HasMask(k) || k.flo.on;
@@ -2957,6 +3080,11 @@ void Paint(Sketch &k, HDC dc)
             RECT r = b.rect;
             bool hot = (int)i == k.hot;
             switch (b.kind) {
+            case B_PLAY:
+            case B_FILM:
+            case B_FRAME:
+                PaintAnimButton(k, b, hot);
+                break;
             case B_TOOL: {
                 bool on = b.index == k.tool;
                 if (on) {
@@ -2976,7 +3104,7 @@ void Paint(Sketch &k, HDC dc)
                               !(c == C_REDO && k.redo.empty());
                 if (c == C_TOL_VALUE) {
                     wchar_t value[32];
-                    swprintf(value, 32, L"Tolerance %d%%", k.tolerance);
+                    swprintf(value, 32, Tr(L"Tolerance %d%%"), k.tolerance);
                     RdText(value, &r, UI_FONT, 12.0f, 400, C_TEXT, RD_ALIGN_CENTER);
                     break;
                 }
@@ -3082,7 +3210,7 @@ void Paint(Sketch &k, HDC dc)
                 RdFillRound(&r, 5.0f, hot ? C_HOVER : RGB(255, 255, 255));
                 RdStrokeRound(&r, 5.0f, C_BORDER, 1.0f);
                 wchar_t label[64];
-                swprintf(label, 64, L"Place: %ls ▾", kPlaceShort[k.placement]);
+                swprintf(label, 64, Tr(L"Place: %ls ▾"), Tr(kPlaceShort[k.placement]));
                 RdText(label, &r, UI_FONT, 12.0f, 400, C_TEXT, RD_ALIGN_CENTER);
                 break;
             }
@@ -3182,7 +3310,9 @@ void Paint(Sketch &k, HDC dc)
         for (const Button &b : k.buttons) {
             const RECT &r = b.rect;
             Color ink(255, 50, 50, 58), dim(255, 170, 168, 176);
-            if (b.kind == B_TOOL) {
+            if (b.kind == B_PLAY || b.kind == B_FRAME) {
+                PaintAnimPicture(k, g, b);
+            } else if (b.kind == B_TOOL) {
                 float s = b.index == SKETCH_TEXT ? 18.0f : 18.0f;
                 float cx = (r.left + r.right) / 2.0f, cy = (r.top + r.bottom) / 2.0f;
                 DrawIcon(g, kTools[b.index].icon, RectF(cx - s / 2, cy - s / 2, s, s), ink);
@@ -3403,7 +3533,7 @@ void SelectMenu(Sketch &k, const RECT &under)
     static const int sizes[] = { 2, 5, 10, 20 };
     for (int i = 0; i < 4; ++i) {
         wchar_t text[32];
-        swprintf(text, 32, L"%d pixels", sizes[i]);
+        swprintf(text, 32, Tr(L"%d pixels"), sizes[i]);
         AppendMenuW(soften, MF_STRING, (UINT_PTR)(20 + i), text);
     }
     AppendMenuW(menu, MF_STRING, 1, L"Select all\tCtrl+A");
@@ -3441,7 +3571,7 @@ void ResizeMenu(Sketch &k, const RECT &under)
     static const int percent[] = { 25, 50, 75, 125, 150, 200 };
     for (int i = 0; i < 6; ++i) {
         wchar_t text[64];
-        swprintf(text, 64, L"Make the picture %d%%  (%d × %d px)", percent[i], k.canvas_w * percent[i] / 100,
+        swprintf(text, 64, Tr(L"Make the picture %d%%  (%d × %d px)"), percent[i], k.canvas_w * percent[i] / 100,
                  k.canvas_h * percent[i] / 100);
         AppendMenuW(menu, MF_STRING, (UINT_PTR)(1 + i), text);
     }
@@ -3585,9 +3715,25 @@ bool Export(Sketch &k, SketchResult *result)
 
 void Finish(Sketch &k, bool accept)
 {
-    if (accept) {
+    if (accept && k.film) {
+        Film &f = *k.film;
+        if (f.picking) {
+            SetHint(k, L"Drag over the frames you want to edit, then press Edit these frames");
+            MessageBeep(MB_ICONASTERISK);
+            return;
+        }
+        StopPlaying(k);
+        StoreFrame(k);
+        bool any = false;
+        for (const auto &d : f.drawing) any = any || !d.empty();
+        if (!any && !f.had_drawings) {
+            SetHint(k, L"Draw something first, or press Cancel.");
+            MessageBeep(MB_ICONASTERISK);
+            return;
+        }
+    } else if (accept) {
         CommitAll(k);
-        if (!AnyDrawing(k)) {
+        if (!AnyDrawing(k) && !g_edit_layer) { /* rubbing out last time's drawing is a change too */
             SetHint(k, L"Draw something first, or press Cancel.");
             MessageBeep(MB_ICONASTERISK);
             return;
@@ -3896,6 +4042,7 @@ void MouseDown(Sketch &k, POINT p, bool right, bool middle)
         int x = (int)floorf(c.X), y = (int)floorf(c.Y);
         if (x < 0 || y < 0 || x >= k.canvas_w || y >= k.canvas_h) break;
         uint32_t px = k.comp[(size_t)y * k.canvas_w + x];
+        if (!k.backdrop.empty()) px = Blend(k.backdrop[(size_t)y * k.canvas_w + x], px, px >> 24);
         COLORREF colour = (px >> 24) < 128 ? RGB(255, 255, 255) : FromArgb(px);
         SetColour(k, colour, right ? 1 : 0);
         SetTool(k, k.prev_tool);
@@ -4046,7 +4193,7 @@ void MouseMove(Sketch &k, POINT p)
         k.flo.angle = a;
         InvalidateCanvasRect(k, Union(old, FloatBounds(k.flo)));
         wchar_t hint[64];
-        swprintf(hint, 64, L"Turned %d° - Shift: steps of 15°", (int)lround(a) % 360);
+        swprintf(hint, 64, Tr(L"Turned %d° - Shift: steps of 15°"), (int)lround(a) % 360);
         SetHint(k, hint);
         break;
     }
@@ -4316,9 +4463,726 @@ bool KeyDown(Sketch &k, WPARAM key)
 }
 
 /* ---- The window ------------------------------------------------------------------------------------------- */
+
+/* ---- animated GIFs: playing under the drawing, and frame by frame -------------------------------------------- */
+bool Anim::Frame(int i, Pixels &px, int *w, int *h, bool turned)
+{
+    if (!bmp) return false;
+    if (count > 1 && bmp->SelectActiveFrame(&FrameDimensionTime, (UINT)i) != Ok) return false;
+    if (!PixelsOfImage(bmp, px, w, h)) return false;
+    if (turned && quarters) {
+        int nw = *w, nh = *h;
+        px = Turned(px, *w, *h, quarters, &nw, &nh);
+        *w = nw;
+        *h = nh;
+    }
+    return true;
+}
+
+const UINT_PTR PLAY_TIMER = 2;
+
+/* a stored drawing as canvas-sized pixels (see-through where there is none) */
+Pixels DrawingPixels(const std::vector<BYTE> &png, int w, int h)
+{
+    Pixels out((size_t)w * h, 0);
+    if (png.empty()) return out;
+    IStream *stream = SHCreateMemStream(png.data(), (UINT)png.size());
+    if (!stream) return out;
+    {
+        Bitmap *source = Bitmap::FromStream(stream);
+        if (source && source->GetLastStatus() == Ok) {
+            Wrap dst(out, w, h);
+            Graphics g(&dst.bmp);
+            g.SetCompositingMode(CompositingModeSourceCopy);
+            g.SetInterpolationMode((int)source->GetWidth() == w ? InterpolationModeNearestNeighbor : InterpolationModeHighQualityBicubic);
+            g.SetPixelOffsetMode(PixelOffsetModeHalf);
+            g.DrawImage(source, Rect(0, 0, w, h), 0, 0, (INT)source->GetWidth(), (INT)source->GetHeight(), UnitPixel);
+        }
+        delete source;
+    }
+    stream->Release();
+    return out;
+}
+
+std::vector<BYTE> PngBytes(Pixels &px, int w, int h)
+{
+    std::vector<BYTE> out;
+    Wrap pic(px, w, h);
+    IStream *stream = PngStream(pic.bmp);
+    if (!stream) return out;
+    STATSTG stat = {};
+    if (stream->Stat(&stat, STATFLAG_NONAME) == S_OK && stat.cbSize.QuadPart > 0) {
+        out.resize((size_t)stat.cbSize.QuadPart);
+        ULONG got = 0;
+        if (stream->Read(out.data(), (ULONG)out.size(), &got) != S_OK || got != out.size()) out.clear();
+    }
+    stream->Release();
+    return out;
+}
+
+void ShowBackdrop(Sketch &k, int frame)
+{
+    int w = 0, h = 0;
+    Pixels px;
+    if (k.anim->Frame(frame, px, &w, &h, true) && w == k.canvas_w && h == k.canvas_h) k.backdrop.swap(px);
+}
+
+void StoreFrame(Sketch &k)
+{
+    CommitAll(k);
+    Film &f = *k.film;
+    Recomposite(k, RECT{ 0, 0, k.canvas_w, k.canvas_h });
+    bool any = false;
+    for (uint32_t p : k.comp)
+        if (p >> 24) {
+            any = true;
+            break;
+        }
+    f.drawing[(size_t)f.cur] = any ? PngBytes(k.comp, k.canvas_w, k.canvas_h) : std::vector<BYTE>();
+}
+
+/* puts frame `i` and its drawing on the canvas */
+void LoadFrame(Sketch &k, int i)
+{
+    Film &f = *k.film;
+    f.cur = f.show = i;
+    ShowBackdrop(k, i);
+    Layer l;
+    l.name = L"Drawing";
+    l.px = std::make_shared<Pixels>(DrawingPixels(f.drawing[(size_t)i], k.canvas_w, k.canvas_h));
+    k.layers.assign(1, l);
+    k.active = 0;
+    k.undo.clear();
+    k.redo.clear();
+    k.stroke.clear();
+    ClearMask(k);
+    f.onion_px.clear();
+    if (i > 0) { /* the frame before this one, with what is drawn on it */
+        int w = 0, h = 0;
+        Pixels before;
+        if (k.anim->Frame(i - 1, before, &w, &h, true) && w == k.canvas_w && h == k.canvas_h) {
+            Pixels drawn = DrawingPixels(f.drawing[(size_t)i - 1], w, h);
+            for (size_t j = 0; j < before.size(); ++j)
+                if (drawn[j] >> 24) before[j] = Blend(before[j], drawn[j], drawn[j] >> 24);
+            f.onion_px.swap(before);
+        }
+    }
+    int left = i * THUMB_STEP;
+    RECT client = {};
+    if (k.window) {
+        GetClientRect(k.window, &client);
+        if (left < f.scroll) f.scroll = left;
+        if (left + THUMB_STEP > f.scroll + client.right - PANEL_W - 24) f.scroll = left + THUMB_STEP - (client.right - PANEL_W - 24);
+        Layout(k);
+        ChangedAll(k);
+    }
+}
+
+void StopPlaying(Sketch &k)
+{
+    if (!k.playing) return;
+    k.playing = false;
+    if (k.film) {
+        k.film->show = k.film->cur;
+        ShowBackdrop(k, k.film->cur);
+    }
+    Layout(k);
+    InvalidateRect(k.window, nullptr, FALSE);
+}
+
+void PlayTick(Sketch &k)
+{
+    if (!k.playing || !k.anim || IsIconic(k.window)) return;
+    ULONGLONG now = GetTickCount64();
+    if (now < k.next_frame_at) return;
+    int next;
+    if (k.film) {
+        Film &f = *k.film;
+        next = f.show + 1 > f.last || f.show < f.first ? f.first : f.show + 1;
+        f.show = next;
+        f.show_px = DrawingPixels(f.drawing[(size_t)next], k.canvas_w, k.canvas_h);
+    } else {
+        next = (k.play_frame + 1) % k.anim->count;
+    }
+    k.play_frame = next;
+    ShowBackdrop(k, next);
+    k.next_frame_at = now + (ULONGLONG)k.anim->delay[(size_t)next];
+    RECT view = ViewRect(k), shown;
+    if (IntersectRect(&shown, &view, &k.canvas)) InvalidateRect(k.window, &shown, FALSE);
+}
+
+void GoToFrame(Sketch &k, int i)
+{
+    Film &f = *k.film;
+    StopPlaying(k);
+    i = max(f.first, min(f.last, i));
+    if (i == f.cur) return;
+    StoreFrame(k);
+    LoadFrame(k, i);
+}
+
+void FilmButton(Sketch &k, int which)
+{
+    Film &f = *k.film;
+    switch (which) {
+    case FB_PLAY:
+        if (k.playing) {
+            StopPlaying(k);
+        } else {
+            StoreFrame(k);
+            k.playing = true;
+            f.show = k.play_frame = f.cur;
+            f.show_px = DrawingPixels(f.drawing[(size_t)f.cur], k.canvas_w, k.canvas_h);
+            k.next_frame_at = GetTickCount64() + (ULONGLONG)k.anim->delay[(size_t)f.cur];
+        }
+        break;
+    case FB_ONION:
+        break; /* the slider: see OnionFromMouse */
+    case FB_NEXT:
+        StopPlaying(k);
+        if (f.cur < f.last) {
+            StoreFrame(k);
+            f.drawing[(size_t)f.cur + 1] = f.drawing[(size_t)f.cur];
+            LoadFrame(k, f.cur + 1);
+            k.changed = true;
+            SetHint(k, L"Copied to the next frame");
+        }
+        break;
+    case FB_ALL:
+        StopPlaying(k);
+        StoreFrame(k);
+        if (f.drawing[(size_t)f.cur].empty()) {
+            SetHint(k, L"Draw something on this frame first");
+        } else if (MessageBoxW(k.window, L"Put this drawing on all the frames you are editing? What is drawn on the other frames is replaced.",
+                               L"Noted", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+            for (int i = f.first; i <= f.last; ++i) f.drawing[(size_t)i] = f.drawing[(size_t)f.cur];
+            LoadFrame(k, f.cur);
+            k.changed = true;
+            SetHint(k, L"Copied to all the frames");
+        }
+        break;
+    case FB_PART:
+        StopPlaying(k);
+        if (f.picking) {
+            f.picking = false;
+            int go = f.cur < f.first || f.cur > f.last ? f.first : f.cur;
+            LoadFrame(k, go);
+            SetHint(k, L"Click a frame and draw on it");
+        } else {
+            StoreFrame(k);
+            f.picking = true;
+            SetHint(k, L"Drag over the frames you want to edit, then press Edit these frames");
+        }
+        break;
+    }
+    Layout(k);
+    InvalidateRect(k.window, nullptr, FALSE);
+}
+
+/* the track of the "previous frame" slider inside its box */
+void OnionTrack(const RECT &box, int *x0, int *x1)
+{
+    *x0 = box.left + 164;
+    *x1 = box.right - 14;
+}
+
+void OnionFromMouse(Sketch &k, int x)
+{
+    for (const Button &b : k.buttons) {
+        if (b.kind != B_FILM || b.index != FB_ONION) continue;
+        int x0, x1;
+        OnionTrack(b.rect, &x0, &x1);
+        k.film->onion = max(0, min(90, (x - x0) * 90 / max(1, x1 - x0)));
+        InvalidateRect(k.window, nullptr, FALSE);
+    }
+}
+
+int FrameAt(const Sketch &k, int x)
+{
+    int i = (x - 12 + k.film->scroll) / THUMB_STEP;
+    return max(0, min(i, k.anim->count - 1));
+}
+
+void FrameDown(Sketch &k, int i, bool shift)
+{
+    Film &f = *k.film;
+    if (f.picking) {
+        StopPlaying(k);
+        if (!shift) f.anchor = i;
+        f.first = min(f.anchor, i);
+        f.last = max(f.anchor, i);
+        f.selecting = true;
+        SetCapture(k.window);
+        f.cur = f.show = i;
+        ShowBackdrop(k, i);
+        Layout(k);
+        InvalidateRect(k.window, nullptr, FALSE);
+    } else if (i >= f.first && i <= f.last) {
+        GoToFrame(k, i);
+    } else {
+        SetHint(k, L"That frame is outside the part you chose. Press Other frames to change it.");
+    }
+}
+
+void FrameDrag(Sketch &k, int x)
+{
+    Film &f = *k.film;
+    RECT client;
+    GetClientRect(k.window, &client);
+    int most = max(0, k.anim->count * THUMB_STEP + 24 - ((int)client.right - PANEL_W));
+    if (x < 30) f.scroll = max(0, f.scroll - 24);
+    if (x > client.right - PANEL_W - 30) f.scroll = min(most, f.scroll + 24);
+    int i = FrameAt(k, x);
+    f.first = min(f.anchor, i);
+    f.last = max(f.anchor, i);
+    if (f.cur != i) {
+        f.cur = f.show = i;
+        ShowBackdrop(k, i);
+    }
+    Layout(k);
+    InvalidateRect(k.window, nullptr, FALSE);
+}
+
+/* a few thumbnails at a time, the ones in view first, so a long GIF opens at once */
+void ThumbTick(Sketch &k)
+{
+    Film &f = *k.film;
+    if (k.drag != D_NONE) return;
+    RECT client;
+    GetClientRect(k.window, &client);
+    ULONGLONG start = GetTickCount64();
+    int from = max(0, f.scroll / THUMB_STEP), to = min(k.anim->count - 1, (f.scroll + (int)client.right) / THUMB_STEP);
+    bool made = false;
+    for (int i = from; i <= to && GetTickCount64() - start < 25; ++i) {
+        if (!f.thumb[(size_t)i].empty()) continue;
+        Pixels px;
+        int w = 0, h = 0;
+        if (!k.anim->Frame(i, px, &w, &h, true)) continue;
+        Pixels t((size_t)THUMB_W * THUMB_H, 0xFFEEECF2u);
+        float s = max((float)w / THUMB_W, (float)h / THUMB_H);
+        int tw = max(1, (int)(w / s)), th = max(1, (int)(h / s)), ox = (THUMB_W - tw) / 2, oy = (THUMB_H - th) / 2;
+        for (int y = 0; y < th; ++y)
+            for (int x = 0; x < tw; ++x) {
+                uint32_t p = px[(size_t)min(h - 1, (int)((y + 0.5f) * s)) * w + min(w - 1, (int)((x + 0.5f) * s))];
+                t[(size_t)(y + oy) * THUMB_W + x + ox] = Blend(0xFFFFFFFFu, p, p >> 24);
+            }
+        f.thumb[(size_t)i].swap(t);
+        made = true;
+    }
+    if (made) InvalidateRect(k.window, nullptr, FALSE);
+}
+
+void LayoutAnim(Sketch &k, const RECT &client)
+{
+    int footer_top = client.bottom - FOOTER_H;
+    if (!k.film) {
+        int px = client.right - PANEL_W + 10, pw = PANEL_W - 20;
+        int y = footer_top - 2 * 30 - 12 - LAYER_ROW_H - 6;
+        k.buttons.push_back({ B_PLAY, 0, { px + pw - 40, y + 4, px + pw - 4, y + LAYER_ROW_H - 6 } });
+        return;
+    }
+    Film &f = *k.film;
+    int top = footer_top - STRIP_H, x = 12;
+    auto add = [&](int which, int w) {
+        k.buttons.push_back({ B_FILM, which, { x, top + 8, x + w, top + 38 } });
+        x += w + 8;
+    };
+    add(FB_PLAY, 100);
+    if (f.picking) {
+        add(FB_PART, 190);
+    } else {
+        add(FB_ONION, 270);
+        add(FB_NEXT, 160);
+        add(FB_ALL, 160);
+        if (k.anim->count > LONG_GIF) add(FB_PART, 130);
+    }
+    int most = max(0, k.anim->count * THUMB_STEP + 24 - ((int)client.right - PANEL_W));
+    f.scroll = max(0, min(f.scroll, most));
+    for (int i = f.scroll / THUMB_STEP; i < k.anim->count; ++i) {
+        int fx = 12 + i * THUMB_STEP - f.scroll;
+        if (fx + THUMB_W + 4 > client.right - PANEL_W) break;
+        k.buttons.push_back({ B_FRAME, i, { fx, top + 48, fx + THUMB_W + 4, top + 48 + THUMB_H + 26 } });
+    }
+}
+
+void PaintAnimButton(Sketch &k, const Button &b, bool hot)
+{
+    RECT r = b.rect;
+    if (b.kind == B_PLAY) {
+        RECT row = { r.left - (PANEL_W - 20 - 40) + 4, r.top - 4, r.right + 4, r.bottom + 4 };
+        RdFillRound(&row, 5.0f, RGB(244, 242, 248));
+        RdStrokeRound(&row, 5.0f, C_BORDER, 1.0f);
+        RECT label = { row.left + 74, row.top, r.left - 2, row.bottom };
+        RdText(L"GIF", &label, UI_FONT, 12.5f, 600, C_TEXT, RD_ALIGN_LEFT);
+        RECT lock = { row.left + 2, row.top, row.left + 26, row.bottom };
+        RdText(L"🔒", &lock, L"Segoe UI Emoji", 12.0f, 400, C_MUTED, RD_ALIGN_CENTER);
+        RdFillRound(&r, 5.0f, hot ? C_HOVER : RGB(255, 255, 255));
+        RdStrokeRound(&r, 5.0f, C_BORDER, 1.0f);
+        RdText(k.playing ? L"❚❚" : L"▶", &r, L"Segoe UI Symbol", 11.0f, 400, C_ACCENT, RD_ALIGN_CENTER);
+        return;
+    }
+    Film &f = *k.film;
+    if (b.kind == B_FILM && b.index == FB_ONION) {
+        RdFillRound(&r, 5.0f, RGB(255, 255, 255));
+        RdStrokeRound(&r, 5.0f, C_BORDER, 1.0f);
+        wchar_t text[96];
+        swprintf(text, 96, Tr(L"Previous frame: %d%%"), f.onion);
+        RECT label = { r.left + 10, r.top, r.left + 156, r.bottom };
+        RdText(text, &label, UI_FONT, 12.0f, 400, C_TEXT, RD_ALIGN_LEFT);
+        int x0, x1, y = (r.top + r.bottom) / 2;
+        OnionTrack(r, &x0, &x1);
+        RdLine(x0, y, x1, y, RGB(205, 200, 215), 4.0f);
+        int thumb = x0 + f.onion * (x1 - x0) / 90;
+        if (thumb > x0) RdLine(x0, y, thumb, y, C_ACCENT, 4.0f);
+        RECT knob = { thumb - 7, y - 7, thumb + 7, y + 7 };
+        RdFillRound(&knob, 7.0f, RGB(255, 255, 255));
+        RdStrokeRound(&knob, 7.0f, C_ACCENT, 2.0f);
+        return;
+    }
+    if (b.kind == B_FILM) {
+        bool main_one = b.index == FB_PART && f.picking;
+        RdFillRound(&r, 5.0f, main_one ? (hot ? RGB(46, 120, 205) : C_ACCENT) : hot ? C_HOVER : RGB(255, 255, 255));
+        RdStrokeRound(&r, 5.0f, main_one ? C_ACCENT : C_BORDER, 1.0f);
+        const wchar_t *text = b.index == FB_PLAY ? (k.playing ? L"Pause" : L"Play")
+                              : b.index == FB_NEXT ? L"Copy to next frame"
+                              : b.index == FB_ALL ? L"Copy to all frames"
+                              : f.picking ? L"Edit these frames" : L"Other frames";
+        RdText(text, &r, UI_FONT, 12.0f, main_one ? 600 : 400, main_one ? RGB(255, 255, 255) : C_TEXT, RD_ALIGN_CENTER);
+        return;
+    }
+    bool inside = b.index >= f.first && b.index <= f.last;
+    bool on = b.index == f.cur;
+    if (on) {
+        RdFillRound(&r, 6.0f, C_SELECTED);
+        RdStrokeRound(&r, 6.0f, C_ACCENT, 2.0f);
+    } else if (inside && f.picking) {
+        RdFillRound(&r, 6.0f, C_SELECTED);
+    } else if (hot && inside) {
+        RdFillRound(&r, 6.0f, C_HOVER);
+    }
+    wchar_t number[24];
+    swprintf(number, 24, f.drawing[(size_t)b.index].empty() ? L"%d" : L"%d  ●", b.index + 1);
+    RECT label = { r.left, r.bottom - 22, r.right, r.bottom };
+    RdText(number, &label, UI_FONT, 11.0f, on ? 600 : 400, inside ? C_TEXT : C_DISABLED, RD_ALIGN_CENTER);
+}
+
+void PaintAnimPicture(Sketch &k, Graphics &g, const Button &b)
+{
+    if (b.kind == B_PLAY) {
+        const int tw = 44, th = 30;
+        if (k.backdrop.empty()) return;
+        Wrap pic(k.backdrop, k.canvas_w, k.canvas_h);
+        int x = b.rect.left - (PANEL_W - 20 - 40) + 32, y = b.rect.top;
+        g.DrawImage(&pic.bmp, Rect(x, y, tw - 6, th));
+    } else if (b.kind == B_FRAME) {
+        Film &f = *k.film;
+        Pixels &t = f.thumb[(size_t)b.index];
+        Rect where(b.rect.left + 2, b.rect.top + 3, THUMB_W, THUMB_H);
+        if (t.empty()) {
+            SolidBrush wait(Color(255, 232, 229, 238));
+            g.FillRectangle(&wait, where);
+        } else {
+            Wrap pic(t, THUMB_W, THUMB_H);
+            g.DrawImage(&pic.bmp, where);
+        }
+        if (b.index < f.first || b.index > f.last) {
+            SolidBrush veil(Color(150, 250, 249, 252));
+            g.FillRectangle(&veil, where);
+        }
+    }
+}
+
+/* ---- making a GIF again (Windows Imaging Component) ---- */
+bool WriteGif(Anim &anim, Film &film, const WCHAR *destination)
+{
+    HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    bool ok = false;
+    IWICImagingFactory *factory = nullptr;
+    IWICStream *file = nullptr;
+    IWICBitmapEncoder *encoder = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
+        SUCCEEDED(factory->CreateStream(&file)) && SUCCEEDED(file->InitializeFromFilename(destination, GENERIC_WRITE)) &&
+        SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatGif, nullptr, &encoder)) &&
+        SUCCEEDED(encoder->Initialize(file, WICBitmapEncoderNoCache))) {
+        IWICMetadataQueryWriter *meta = nullptr;
+        if (SUCCEEDED(encoder->GetMetadataQueryWriter(&meta))) {
+            BYTE app[11] = { 'N', 'E', 'T', 'S', 'C', 'A', 'P', 'E', '2', '.', '0' };
+            BYTE loop[5] = { 3, 1, 0, 0, 0 }; /* round and round for ever */
+            PROPVARIANT v;
+            PropVariantInit(&v);
+            v.vt = VT_UI1 | VT_VECTOR;
+            v.caub.cElems = 11;
+            v.caub.pElems = app;
+            meta->SetMetadataByName(L"/appext/application", &v);
+            v.caub.cElems = 5;
+            v.caub.pElems = loop;
+            meta->SetMetadataByName(L"/appext/data", &v);
+            meta->Release();
+        }
+        ok = true;
+        for (int i = 0; ok && i < anim.count; ++i) {
+            Pixels px;
+            int w = 0, h = 0;
+            if (!anim.Frame(i, px, &w, &h, false)) {
+                ok = false;
+                break;
+            }
+            if (!film.drawing[(size_t)i].empty()) {
+                /* the drawing is kept the way up it is shown; the file wants it the way up the file is */
+                int sw = anim.quarters & 1 ? h : w, sh = anim.quarters & 1 ? w : h;
+                Pixels top = DrawingPixels(film.drawing[(size_t)i], sw, sh);
+                int nw = sw, nh = sh;
+                if (anim.quarters) top = Turned(top, sw, sh, 4 - anim.quarters, &nw, &nh);
+                for (size_t j = 0; j < px.size(); ++j)
+                    if (top[j] >> 24) px[j] = Blend(px[j], top[j], top[j] >> 24);
+            }
+            bool clear = false;
+            for (uint32_t &p : px) {
+                if ((p >> 24) < 128) {
+                    p = 0;
+                    clear = true;
+                } else {
+                    p |= 0xFF000000u;
+                }
+            }
+            IWICBitmap *bitmap = nullptr;
+            IWICPalette *palette = nullptr;
+            IWICFormatConverter *indexed = nullptr;
+            IWICBitmapFrameEncode *frame = nullptr;
+            WICPixelFormatGUID format = GUID_WICPixelFormat8bppIndexed;
+            ok = SUCCEEDED(factory->CreateBitmapFromMemory((UINT)w, (UINT)h, GUID_WICPixelFormat32bppBGRA, (UINT)w * 4,
+                                                           (UINT)(px.size() * 4), (BYTE *)px.data(), &bitmap)) &&
+                 SUCCEEDED(factory->CreatePalette(&palette)) &&
+                 SUCCEEDED(palette->InitializeFromBitmap(bitmap, 256, clear)) &&
+                 SUCCEEDED(factory->CreateFormatConverter(&indexed)) &&
+                 SUCCEEDED(indexed->Initialize(bitmap, GUID_WICPixelFormat8bppIndexed, WICBitmapDitherTypeErrorDiffusion,
+                                               palette, 50.0, WICBitmapPaletteTypeCustom)) &&
+                 SUCCEEDED(encoder->CreateNewFrame(&frame, nullptr)) && SUCCEEDED(frame->Initialize(nullptr)) &&
+                 SUCCEEDED(frame->SetSize((UINT)w, (UINT)h)) && SUCCEEDED(frame->SetPixelFormat(&format)) &&
+                 SUCCEEDED(frame->SetPalette(palette));
+            if (ok) {
+                IWICMetadataQueryWriter *info = nullptr;
+                if (SUCCEEDED(frame->GetMetadataQueryWriter(&info))) {
+                    PROPVARIANT v;
+                    PropVariantInit(&v);
+                    v.vt = VT_UI2;
+                    v.uiVal = (USHORT)(anim.delay[(size_t)i] / 10);
+                    info->SetMetadataByName(L"/grctlext/Delay", &v);
+                    v.vt = VT_UI1;
+                    v.bVal = clear ? 2 : 1;
+                    info->SetMetadataByName(L"/grctlext/Disposal", &v);
+                    if (clear) {
+                        UINT colours = 0;
+                        WICColor table[256];
+                        palette->GetColors(256, table, &colours);
+                        for (UINT c = 0; c < colours; ++c)
+                            if (!(table[c] >> 24)) {
+                                v.vt = VT_BOOL;
+                                v.boolVal = VARIANT_TRUE;
+                                info->SetMetadataByName(L"/grctlext/TransparencyFlag", &v);
+                                v.vt = VT_UI1;
+                                v.bVal = (BYTE)c;
+                                info->SetMetadataByName(L"/grctlext/TransparentColorIndex", &v);
+                                break;
+                            }
+                    }
+                    info->Release();
+                }
+                ok = SUCCEEDED(frame->WriteSource(indexed, nullptr)) && SUCCEEDED(frame->Commit());
+            }
+            if (frame) frame->Release();
+            if (indexed) indexed->Release();
+            if (palette) palette->Release();
+            if (bitmap) bitmap->Release();
+        }
+        ok = ok && SUCCEEDED(encoder->Commit());
+    }
+    if (encoder) encoder->Release();
+    if (file) file->Release();
+    if (factory) factory->Release();
+    if (SUCCEEDED(com)) CoUninitialize();
+    if (!ok) DeleteFileW(destination);
+    return ok;
+}
+
+bool ReadWholeFile(const WCHAR *path, std::vector<BYTE> &out)
+{
+    ::HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == (::HANDLE)(LONG_PTR)-1) return false;
+    LARGE_INTEGER length = {};
+    DWORD read = 0;
+    bool ok = GetFileSizeEx(file, &length) && length.QuadPart > 8 && length.QuadPart < 512LL * 1024 * 1024;
+    if (ok) {
+        out.resize((size_t)length.QuadPart);
+        ok = ReadFile(file, out.data(), (DWORD)out.size(), &read, nullptr) && read == out.size();
+    }
+    CloseHandle(file);
+    return ok;
+}
+
+bool WriteWholeFile(const WCHAR *path, const std::vector<BYTE> &data)
+{
+    ::HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (file == (::HANDLE)(LONG_PTR)-1) return false;
+    DWORD written = 0;
+    bool ok = WriteFile(file, data.data(), (DWORD)data.size(), &written, nullptr) && written == data.size();
+    CloseHandle(file);
+    if (!ok) DeleteFileW(path);
+    return ok;
+}
+
+/* A project file: "NFR1", the original GIF, then the drawings, each with the number of its frame. */
+bool OpenProject(const std::vector<BYTE> &data, std::vector<BYTE> &gif, std::vector<std::pair<int, std::vector<BYTE>>> &drawings)
+{
+    size_t at = 4;
+    auto number = [&](uint32_t *out) {
+        if (at + 4 > data.size()) return false;
+        memcpy(out, &data[at], 4);
+        at += 4;
+        return true;
+    };
+    uint32_t length = 0, count = 0;
+    if (data.size() < 12 || memcmp(data.data(), "NFR1", 4) != 0 || !number(&length) || length > data.size() - at) return false;
+    gif.assign(data.begin() + at, data.begin() + at + length);
+    at += length;
+    if (!number(&count) || count > 5000) return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t index = 0, size = 0;
+        if (!number(&index) || !number(&size) || size > data.size() - at) return false;
+        drawings.push_back({ (int)index, std::vector<BYTE>(data.begin() + at, data.begin() + at + size) });
+        at += size;
+    }
+    return true;
+}
+
+std::vector<BYTE> MakeProject(const std::vector<BYTE> &gif, const Film &film)
+{
+    std::vector<BYTE> out = { 'N', 'F', 'R', '1' };
+    auto number = [&](uint32_t v) {
+        const BYTE *p = (const BYTE *)&v;
+        out.insert(out.end(), p, p + 4);
+    };
+    number((uint32_t)gif.size());
+    out.insert(out.end(), gif.begin(), gif.end());
+    uint32_t count = 0;
+    for (const auto &d : film.drawing) count += d.empty() ? 0 : 1;
+    number(count);
+    for (size_t i = 0; i < film.drawing.size(); ++i) {
+        if (film.drawing[i].empty()) continue;
+        number((uint32_t)i);
+        number((uint32_t)film.drawing[i].size());
+        out.insert(out.end(), film.drawing[i].begin(), film.drawing[i].end());
+    }
+    return out;
+}
+
+/* what the board does differently with an animated GIF on it; true when the message is dealt with */
+bool AnimMessage(Sketch &k, UINT message, WPARAM wparam, LPARAM lparam, LRESULT *result)
+{
+    *result = 0;
+    Film *f = k.film;
+    POINT p = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
+    switch (message) {
+    case WM_TIMER:
+        if (wparam != PLAY_TIMER) return false;
+        PlayTick(k);
+        if (f) ThumbTick(k);
+        return true;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK: {
+        if (k.drag != D_NONE) return false;
+        int hit = HitButton(k, p);
+        if (hit >= 0) {
+            Button b = k.buttons[(size_t)hit];
+            if (b.kind == B_PLAY) {
+                k.playing = !k.playing;
+                InvalidateRect(k.window, nullptr, FALSE);
+                return true;
+            }
+            if (b.kind == B_FILM && b.index == FB_ONION) {
+                f->sliding = true;
+                SetCapture(k.window);
+                OnionFromMouse(k, p.x);
+                return true;
+            }
+            if (b.kind == B_FILM) {
+                FilmButton(k, b.index);
+                return true;
+            }
+            if (b.kind == B_FRAME) {
+                FrameDown(k, b.index, (wparam & MK_SHIFT) != 0);
+                return true;
+            }
+            return false;
+        }
+        if (f && InView(k, p) && !k.space && (k.playing || f->picking)) {
+            if (k.playing) StopPlaying(k);
+            else SetHint(k, L"Drag over the frames you want to edit, then press Edit these frames");
+            return true;
+        }
+        return false;
+    }
+    case WM_RBUTTONDOWN:
+        return f && InView(k, p) && (k.playing || f->picking);
+    case WM_MOUSEMOVE:
+        if (f && f->sliding) {
+            OnionFromMouse(k, p.x);
+            return true;
+        }
+        if (f && f->selecting) {
+            FrameDrag(k, p.x);
+            return true;
+        }
+        return false;
+    case WM_LBUTTONUP:
+        if (f && (f->selecting || f->sliding)) {
+            f->selecting = f->sliding = false;
+            ReleaseCapture();
+            return true;
+        }
+        return false;
+    case WM_CAPTURECHANGED:
+        if (f) f->selecting = f->sliding = false;
+        return false;
+    case WM_MOUSEWHEEL:
+        if (f) {
+            POINT at = p;
+            ScreenToClient(k.window, &at);
+            RECT client;
+            GetClientRect(k.window, &client);
+            if (at.y >= client.bottom - FOOTER_H - STRIP_H && at.y < client.bottom - FOOTER_H) {
+                f->scroll -= GET_WHEEL_DELTA_WPARAM(wparam) * THUMB_STEP * 2 / WHEEL_DELTA;
+                Layout(k);
+                InvalidateRect(k.window, nullptr, FALSE);
+                return true;
+            }
+        }
+        return false;
+    case WM_KEYDOWN:
+        if (!f) return false;
+        if (wparam == VK_PRIOR || wparam == VK_NEXT) {
+            if (!f->picking) GoToFrame(k, f->cur + (wparam == VK_NEXT ? 1 : -1));
+            return true;
+        }
+        if ((k.playing || f->picking) && wparam != VK_ESCAPE && wparam != VK_SPACE) return true;
+        return false;
+    case WM_DROPFILES:
+        if (f && (k.playing || f->picking)) {
+            DragFinish((HDROP)wparam);
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
 LRESULT CALLBACK SketchProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
     Sketch *k = reinterpret_cast<Sketch *>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (k && k->anim) {
+        LRESULT handled = 0;
+        if (AnimMessage(*k, message, wparam, lparam, &handled)) return handled;
+    }
     switch (message) {
     case WM_NCCREATE: {
         k = reinterpret_cast<Sketch *>(((CREATESTRUCTW *)lparam)->lpCreateParams);
@@ -4583,8 +5447,6 @@ extern "C" BOOL SketchClipboardHasImage(void)
            IsClipboardFormatAvailable(RegisterClipboardFormatW(L"PNG"));
 }
 
-/* Set while SketchEditPicture runs the board on a picture of the note. */
-static Bitmap *g_edit_source;
 static int g_edit_w, g_edit_h;
 
 extern "C" BOOL SketchRun(HWND owner, int tool, COLORREF paper, BOOL from_clipboard, SketchResult *result)
@@ -4622,12 +5484,46 @@ extern "C" BOOL SketchRun(HWND owner, int tool, COLORREF paper, BOOL from_clipbo
         g_edit_h = h;
         k.canvas_w = w;
         k.canvas_h = h;
-        base.name = L"Picture";
         base.background = false; /* the eraser makes it see-through */
-        base.px = std::make_shared<Pixels>(std::move(px));
+        if (g_edit_overlay) {
+            k.backdrop = std::move(px);
+            Pixels top((size_t)w * h, 0);
+            if (g_edit_layer) {
+                Bitmap sized(w, h, PixelFormat32bppARGB);
+                {
+                    Graphics g(&sized);
+                    g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+                    g.DrawImage(g_edit_layer, 0, 0, w, h);
+                }
+                int lw = 0, lh = 0;
+                Pixels last;
+                if (PixelsOfImage(&sized, last, &lw, &lh) && lw == w && lh == h) top.swap(last);
+            }
+            base.name = L"Drawing";
+            base.px = std::make_shared<Pixels>(std::move(top));
+        } else {
+            base.name = L"Picture";
+            base.px = std::make_shared<Pixels>(std::move(px));
+        }
         k.markup = true;
         k.editing = true;
         k.crop_export = false;
+        if (g_edit_overlay) k.anim = g_edit_anim;
+    } else if (g_edit_film) {
+        k.anim = g_edit_anim;
+        k.film = g_edit_film;
+        int w = 0, h = 0;
+        Pixels px;
+        if (!k.anim->Frame(0, px, &w, &h, true)) return FALSE;
+        k.canvas_w = w;
+        k.canvas_h = h;
+        k.backdrop = std::move(px);
+        k.markup = true;
+        k.editing = true;
+        k.crop_export = false;
+        k.c1 = kColors[3];
+        base.name = L"Drawing";
+        base.px = std::make_shared<Pixels>(DrawingPixels(k.film->drawing[0], w, h));
     } else if (from_clipboard) {
         Pixels px;
         int w = 0, h = 0;
@@ -4655,7 +5551,7 @@ extern "C" BOOL SketchRun(HWND owner, int tool, COLORREF paper, BOOL from_clipbo
     if (tool == SKETCH_MOVE || tool == SKETCH_ROTATE || tool == SKETCH_OBJECT) tool = SKETCH_SELECT;
     if (tool == SKETCH_BLOCK) tool = SKETCH_BOX;
     k.tool = k.prev_tool = tool;
-    k.hint = L"Right mouse button: draws with colour 2 - Ctrl+mouse wheel zooms, the wheel scrolls, Space+drag moves the view";
+    k.hint = g_edit_overlay ? L"The GIF keeps playing underneath: what you draw stays on top of it" : L"Right mouse button: draws with colour 2 - Ctrl+mouse wheel zooms, the wheel scrolls, Space+drag moves the view";
 
     /* The window: as large as the ribbon needs (or the screen allows), the picture at 100% if it fits. */
     RECT work = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
@@ -4667,8 +5563,9 @@ extern "C" BOOL SketchRun(HWND owner, int tool, COLORREF paper, BOOL from_clipbo
     int frame_w = (frame.right - frame.left) - 100, frame_h = (frame.bottom - frame.top) - 100;
     int max_w = (work.right - work.left) - frame_w - 24, max_h = (work.bottom - work.top) - frame_h - 24;
     int client_w = min(max_w, max(1440, k.canvas_w + PADDING * 2 + PANEL_W));
-    int client_h = min(max_h, max(TOOLBAR_H + FOOTER_H + 480, TOOLBAR_H + FOOTER_H + k.canvas_h + PADDING * 2));
-    float fw = (float)(client_w - PANEL_W - 2 * PADDING) / k.canvas_w, fh = (float)(client_h - TOOLBAR_H - FOOTER_H - 2 * PADDING) / k.canvas_h;
+    int strip_h = k.film ? STRIP_H : 0;
+    int client_h = min(max_h, max(TOOLBAR_H + FOOTER_H + 480, TOOLBAR_H + FOOTER_H + k.canvas_h + PADDING * 2) + strip_h);
+    float fw = (float)(client_w - PANEL_W - 2 * PADDING) / k.canvas_w, fh = (float)(client_h - TOOLBAR_H - FOOTER_H - strip_h - 2 * PADDING) / k.canvas_h;
     k.zoom = max(ZOOM_MIN, min(1.0f, min(fw, fh)));
     int w = client_w + frame_w, h = client_h + frame_h;
     int x = work.left + ((work.right - work.left) - w) / 2;
@@ -4679,6 +5576,16 @@ extern "C" BOOL SketchRun(HWND owner, int tool, COLORREF paper, BOOL from_clipbo
                                   style, x, y, w, h, owner, nullptr, instance, &k);
     if (!window) return FALSE;
     if (owner) EnableWindow(owner, FALSE);
+    if (k.anim) {
+        if (k.film) {
+            if (k.film->picking) k.hint = L"This is a long GIF: drag over the frames you want to edit, then press Edit these frames";
+            else k.hint = L"Click a frame and draw on it";
+        } else if (k.anim->count > 1) {
+            k.playing = true;
+            k.next_frame_at = GetTickCount64() + (ULONGLONG)k.anim->delay[0];
+        }
+        SetTimer(window, PLAY_TIMER, 15, nullptr);
+    }
     ShowWindow(window, SW_SHOW);
     SetForegroundWindow(window);
     SetFocus(window);
@@ -4693,6 +5600,7 @@ extern "C" BOOL SketchRun(HWND owner, int tool, COLORREF paper, BOOL from_clipbo
         EnableWindow(owner, TRUE);
         SetForegroundWindow(owner);
     }
+    g_edit_empty = !AnyDrawing(k);
     BOOL ok = k.accepted && Export(k, result);
     if (ok) result->placement = k.placement;
     return ok;
@@ -4721,6 +5629,111 @@ extern "C" BOOL SketchEditPicture(HWND owner, const BYTE *bytes, size_t size, in
     }
     delete source;
     stream->Release();
+    return ok;
+}
+
+extern "C" BOOL SketchEditFrames(HWND owner, const WCHAR *source, int quarter_turns, const WCHAR *gif_out,
+                                 const WCHAR *project_out, BOOL *no_drawings)
+{
+    if (no_drawings) *no_drawings = FALSE;
+    std::vector<BYTE> data, gif;
+    std::vector<std::pair<int, std::vector<BYTE>>> saved;
+    if (!ReadWholeFile(source, data)) return FALSE;
+    if (memcmp(data.data(), "NFR1", 4) == 0) {
+        if (!OpenProject(data, gif, saved)) return FALSE;
+    } else {
+        gif.swap(data);
+    }
+    Anim anim;
+    if (!anim.Open(gif, quarter_turns)) return FALSE;
+    Film film;
+    film.drawing.resize((size_t)anim.count);
+    film.thumb.resize((size_t)anim.count);
+    film.last = anim.count - 1;
+    for (auto &d : saved)
+        if (d.first >= 0 && d.first < anim.count) film.drawing[(size_t)d.first].swap(d.second);
+    film.had_drawings = !saved.empty();
+    if (anim.count > LONG_GIF) {
+        film.picking = true;
+        film.last = LONG_GIF - 1;
+    }
+    g_edit_anim = &anim;
+    g_edit_film = &film;
+    SketchResult result = { 0 };
+    BOOL ok = SketchRun(owner, SKETCH_PEN, RGB(255, 255, 255), FALSE, &result);
+    g_edit_anim = nullptr;
+    g_edit_film = nullptr;
+    if (!ok) return FALSE;
+    result.png->Release();
+    bool any = false;
+    for (const auto &d : film.drawing) any = any || !d.empty();
+    if (!any) {
+        if (no_drawings) *no_drawings = TRUE;
+        return WriteWholeFile(gif_out, gif);
+    }
+    HCURSOR before = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+    ok = WriteGif(anim, film, gif_out) && WriteWholeFile(project_out, MakeProject(gif, film));
+    SetCursor(before);
+    if (!ok) {
+        DeleteFileW(gif_out);
+        DeleteFileW(project_out);
+        MessageBoxW(owner, L"Noted could not make the GIF again, so nothing was changed.", L"Noted", MB_OK | MB_ICONERROR);
+    }
+    return ok;
+}
+
+extern "C" BOOL SketchEditOverlay(HWND owner, const WCHAR *gif, int quarter_turns, const WCHAR *overlay,
+                                  const WCHAR *destination, BOOL *empty)
+{
+    static const RotateFlipType turns[] = { RotateNoneFlipNone, Rotate90FlipNone, Rotate180FlipNone, Rotate270FlipNone };
+    if (empty) *empty = FALSE;
+    std::vector<BYTE> data;
+    Anim anim;
+    if (!ReadWholeFile(gif, data) || !anim.Open(std::move(data), quarter_turns)) return FALSE;
+    Bitmap *source = anim.bmp->Clone(0, 0, (INT)anim.bmp->GetWidth(), (INT)anim.bmp->GetHeight(), PixelFormat32bppARGB);
+    if (!source || source->GetLastStatus() != Ok) {
+        delete source;
+        return FALSE;
+    }
+    if (quarter_turns & 3) source->RotateFlip(turns[quarter_turns & 3]);
+    Bitmap *layer = overlay ? Bitmap::FromFile(overlay) : nullptr;
+    if (layer && layer->GetLastStatus() != Ok) {
+        delete layer;
+        layer = nullptr;
+    }
+    if (layer && (quarter_turns & 3)) layer->RotateFlip(turns[quarter_turns & 3]);
+    g_edit_source = source;
+    g_edit_layer = layer;
+    g_edit_overlay = true;
+    g_edit_anim = &anim;
+    g_edit_empty = false;
+    SketchResult result = { 0 };
+    BOOL ok = SketchRun(owner, SKETCH_PEN, RGB(255, 255, 255), FALSE, &result);
+    g_edit_source = nullptr;
+    g_edit_layer = nullptr;
+    g_edit_overlay = false;
+    g_edit_anim = nullptr;
+    delete layer;
+    delete source;
+    if (!ok) return FALSE;
+    if (g_edit_empty) {
+        result.png->Release();
+        if (empty) *empty = TRUE;
+        return TRUE;
+    }
+    ok = FALSE;
+    LARGE_INTEGER zero = { 0 };
+    result.png->Seek(zero, STREAM_SEEK_SET, nullptr);
+    Bitmap *drawn = Bitmap::FromStream(result.png);
+    CLSID png;
+    if (drawn && drawn->GetLastStatus() == Ok && PngEncoder(&png)) {
+        /* it is kept the way up the GIF file is; the picture's quarter turns are applied to both when shown */
+        if (quarter_turns & 3) drawn->RotateFlip(turns[4 - (quarter_turns & 3)]);
+        ok = drawn->Save(destination, &png, nullptr) == Ok;
+    }
+    delete drawn;
+    result.png->Release();
+    if (!ok) DeleteFileW(destination);
     return ok;
 }
 

@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <windowsx.h>
+#include <winhttp.h>
 #include <commdlg.h>
 #include <commctrl.h>
 #include <objbase.h>
@@ -46,6 +47,7 @@
 #include "emoji_picker.h"
 #include "code_dialog.h"
 #include "shapes.h"
+#include "i18n.h"
 
 #define APP_CLASS L"NotedManagerWindow"
 #define NOTE_CLASS L"NotedStickyWindow"
@@ -362,6 +364,7 @@ struct Note {
      * shut, the encrypted bytes live in sealed and the editor stays empty
      * and read-only; unlocking decrypts them back into the editor. */
     ShapeSet *shapes; /* shapes drawn on the note (shapes.c); saved in shapes.txt */
+    int room_bottom;  /* how far down the shapes reached when the empty lines under the text were last right */
     BOOL locked;
     BYTE *sealed;
     size_t sealed_length;
@@ -408,7 +411,8 @@ static UINT g_taskbar_created_message;
 
 static HMENU CreateMenuBar(BOOL is_note);
 static void OpenEmojiPicker(Note *note, HWND editor);
-static void ShapesChanged(Note *note);
+static void ShapesChanged(Note *note, HWND editor);
+static void NoteEditorChanged(Note *note);
 static void EnsureRoomForShapes(Note *note, HWND editor);
 static void OpenCodeDialog(Note *note, HWND editor);
 static void ApplyParagraphStyle(HWND editor, UINT command);
@@ -436,6 +440,8 @@ static void MarkNoteModified(Note *note);
 static void RefreshNoteList(void);
 static void FormatAlarmFriendly(const Note *note, WCHAR *text, size_t capacity);
 static void ShowStatusMessage(const WCHAR *text);
+static BOOL g_restart_wanted;
+static BOOL GetSettingsPath(WCHAR *path, size_t capacity);
 static void OpenSelectedNote(void);
 static BOOL UnlockLockedNotes(HWND owner);
 static void RecoverLockPassword(HWND window);
@@ -446,6 +452,7 @@ static void DrawColorSwatch(const DRAWITEMSTRUCT *item);
 static void DeleteNote(Note *note, HWND owner);
 static void CopyNoteToClipboard(Note *note);
 static void PasteNoteInto(Note *note, BOOL plain_text);
+static void PastePlainAtCursor(Note *note);
 static void ShowNoteListContextMenu(Note *note, POINT point);
 static int CALLBACK CompareNoteRows(LPARAM left, LPARAM right, LPARAM sort);
 static void HandleEditorCommand(Note *note, UINT command);
@@ -620,6 +627,39 @@ static BOOL CALLBACK FindRunningManager(HWND window, LPARAM result)
 /* Returns TRUE when this is the only copy and may go on; FALSE when another copy
  * for the same notes is running (it is brought to the front, unless this start is
  * the quiet one at sign-in). */
+static HANDLE g_instance_mutex;
+
+/* Settings > Appearance > Language. A new language needs the windows made again, so Noted restarts.
+ * Returns TRUE when the choice was saved; the caller then closes Noted, which opens it again. */
+static BOOL SaveAppLanguage(HWND window, int chosen)
+{
+    if (chosen < 0 || chosen >= LANG_COUNT || chosen == I18nLanguage()) return FALSE;
+    if (MessageBoxW(window, L"Noted will close and open again to change the language. Your notes are saved first.",
+                    L"App language", MB_OKCANCEL | MB_ICONINFORMATION) != IDOK) return FALSE;
+    WCHAR path[MAX_PATH];
+    if (!GetSettingsPath(path, MAX_PATH) || !I18nSaveLanguage(path, chosen)) {
+        MessageBoxW(window, L"Noted could not save the language choice.", L"App language", MB_OK | MB_ICONERROR);
+        return FALSE;
+    }
+    g_restart_wanted = TRUE;
+    return TRUE;
+}
+
+static void StartAgain(void)
+{
+    WCHAR exe[MAX_PATH], command[MAX_PATH + 4];
+    if (!GetModuleFileNameW(NULL, exe, MAX_PATH)) return;
+    if (g_instance_mutex) CloseHandle(g_instance_mutex); /* or the new copy would think Noted is still open */
+    g_instance_mutex = NULL;
+    swprintf_s(command, _countof(command), L"\"%s\"", exe);
+    STARTUPINFOW startup = { sizeof(startup) };
+    PROCESS_INFORMATION process;
+    if (CreateProcessW(exe, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process)) {
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+}
+
 static BOOL BecomeTheOnlyCopy(BOOL quiet)
 {
     WCHAR root[MAX_PATH];
@@ -630,6 +670,7 @@ static BOOL BecomeTheOnlyCopy(BOOL quiet)
     WCHAR mutex_name[64];
     swprintf_s(mutex_name, _countof(mutex_name), L"Local\\%s", g_instance_key);
     HANDLE mutex = CreateMutexW(NULL, FALSE, mutex_name); /* kept for as long as Noted runs */
+    g_instance_mutex = mutex;
     if (!mutex || GetLastError() != ERROR_ALREADY_EXISTS) return TRUE;
     if (!quiet) {
         for (int tries = 0; tries < 25; ++tries) {
@@ -986,15 +1027,35 @@ static BOOL PromptForText(HWND owner, const WCHAR *title, WCHAR *text,
 /* Emoji: the coloured picker (emoji_picker.c) puts a small picture in the note;
  * its "More emoji" link opens the Windows emoji panel (Win + .) for text emoji. */
 /* Opens the Windows emoji panel over `editor` (Win + .). */
-static void OpenEmojiPanel(HWND editor)
+static HWND g_emoji_panel_editor;
+static void CALLBACK PressEmojiPanelKeys(HWND unused, UINT message, UINT_PTR id, DWORD time)
 {
-    if (editor) SetFocus(editor);
+    (void)unused;
+    (void)message;
+    (void)time;
+    KillTimer(NULL, id);
+    HWND editor = g_emoji_panel_editor;
+    g_emoji_panel_editor = NULL;
+    if (!editor || !IsWindow(editor) || !IsWindowVisible(editor)) return;
+    HWND root = GetAncestor(editor, GA_ROOT);
+    if (GetForegroundWindow() != root) return; /* they went to another program meanwhile */
+    SetFocus(editor);
     INPUT keys[4] = { 0 };
     keys[0].type = INPUT_KEYBOARD; keys[0].ki.wVk = VK_LWIN;
     keys[1].type = INPUT_KEYBOARD; keys[1].ki.wVk = VK_OEM_PERIOD;
     keys[2] = keys[1]; keys[2].ki.dwFlags = KEYEVENTF_KEYUP;
     keys[3] = keys[0]; keys[3].ki.dwFlags = KEYEVENTF_KEYUP;
     SendInput(4, keys, sizeof(INPUT));
+}
+
+/* Not at once: our own emoji picker is still closing, and keys sent now are lost with it. */
+static void OpenEmojiPanel(HWND editor)
+{
+    if (!editor) return;
+    SetForegroundWindow(GetAncestor(editor, GA_ROOT));
+    SetFocus(editor);
+    g_emoji_panel_editor = editor;
+    SetTimer(NULL, 0, 250, PressEmojiPanelKeys);
 }
 
 static HMENU CreateEditorContextMenu(Note *note)
@@ -3708,7 +3769,7 @@ static void ShowPaneTitle(const Note *note)
     BOOL untitled = note && !note->sealed && (!note->title[0] || wcscmp(note->title, L"Untitled note") == 0);
     WCHAR hint[MAX_NOTE_TITLE_CHARS + 8] = L"Untitled note";
     if (untitled) NoteShownTitle(note, hint, _countof(hint));
-    SendMessageW(g_pane_title, 0x1501 /* EM_SETCUEBANNER */, TRUE, (LPARAM)hint);
+    SendMessageW(g_pane_title, 0x1501 /* EM_SETCUEBANNER */, TRUE, (LPARAM)Tr(hint));
     /* a note in the Trash can't be edited: its box is greyed, where a hint would not show */
     const WCHAR *text = !note ? L"" : untitled ? (note->trashed_day ? hint : L"") : note->title;
     WCHAR current[MAX_NOTE_TITLE_CHARS] = L"";
@@ -3847,7 +3908,7 @@ static void BuildTree(TreeList *list)
         L"     All notes", L"     Recent", L"     Pinned", L"     Reminders"
     };
     for (int kind = 0; kind < 4; ++kind) {
-        AddTreeNode(list, TREE_SECTION, kind, 0, counts[kind], NULL, NULL, names[kind]);
+        AddTreeNode(list, TREE_SECTION, kind, 0, counts[kind], NULL, NULL, Tr(names[kind]));
     }
     /* Then the user's own order: branches, loose groups, TAGS and the Trash. */
     for (int i = 0; i < g_folder_count; ++i) {
@@ -4260,7 +4321,7 @@ static void FillBranchPicker(void)
         }
     }
     int at = (int)SendMessageW(g_pane_branch, CB_ADDSTRING, 0,
-                               (LPARAM)L"\x2795  New group...");
+                               (LPARAM)Tr(L"\x2795  New group..."));
     SendMessageW(g_pane_branch, CB_SETITEMDATA, (WPARAM)at, BRANCH_PICK_NEW);
     SendMessageW(g_pane_branch, WM_SETREDRAW, TRUE, 0);
     SyncBranchPicker();
@@ -4994,8 +5055,16 @@ static void ShowPaneContextMenu(HWND editor, LPARAM lparam)
         RunNoteMenuCommand(note, command);
         return;
     }
+    if (command == IDM_COPY || command == IDM_SELECT_ALL) {
+        /* nothing changes: done right here, without the trip through the note's own editor and back */
+        if (command == IDM_COPY) SendMessageW(editor, WM_COPY, 0, 0);
+        else SendMessageW(editor, EM_SETSEL, 0, -1);
+        return;
+    }
     CHARRANGE selection;
     SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+    POINT scroll = { 0, 0 };
+    SendMessageW(editor, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
     FlushPaneToNote();
     SendMessageW(real_editor, EM_EXSETSEL, 0, (LPARAM)&selection);
     HandleEditorCommand(note, command);
@@ -5004,6 +5073,7 @@ static void ShowPaneContextMenu(HWND editor, LPARAM lparam)
         LoadNoteIntoPane(note, TRUE);
         SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&selection);
         SetFocus(editor);
+        SendMessageW(editor, EM_SETSCROLLPOS, 0, (LPARAM)&scroll); /* the reload must not move the page */
     }
 }
 /* Red wavy underlines under misspelled words in the visible part of the
@@ -5163,14 +5233,61 @@ static void EnsureRoomForShapes(Note *note, HWND editor)
     }
 }
 
-static void ShapesChanged(Note *note)
+/* A shape was deleted or moved up: the empty lines that were added so it could be scrolled to are taken
+ * out again, down to what the remaining shapes need. */
+static void TrimRoomAfterShapes(Note *note, HWND editor, int bottom)
+{
+    if (!note || !editor || note->sealed || g_loading || !IsWindowVisible(editor)) return;
+    GETTEXTLENGTHEX query = { GTL_NUMCHARS | GTL_PRECISE, 1200 };
+    LONG length = (LONG)SendMessageW(editor, EM_GETTEXTLENGTHEX, (WPARAM)&query, 0);
+    if (length < 2) return;
+    WCHAR tail[402] = { 0 };
+    LONG from = length > 400 ? length - 400 : 0;
+    TEXTRANGEW range = { { from, length }, tail };
+    LONG got = (LONG)SendMessageW(editor, EM_GETTEXTRANGE, 0, (LPARAM)&range);
+    LONG run = 0;
+    while (run < got && tail[got - 1 - run] == L'\r') ++run;
+    if (run < 2) return;
+    POINT scroll = { 0, 0 };
+    SendMessageW(editor, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    LONG cut = length - run + 1; /* one empty line stays */
+    if (bottom > 0) {
+        for (; cut < length; ++cut) {
+            POINTL at = { 0, 0 };
+            SendMessageW(editor, EM_POSFROMCHAR, (WPARAM)&at, cut);
+            if (at.y + scroll.y > bottom + 24) break;
+        }
+    }
+    if (cut >= length) return;
+    DWORD mask = (DWORD)SendMessageW(editor, EM_SETEVENTMASK, 0, 0);
+    CHARRANGE saved;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&saved);
+    CHARRANGE extra = { cut, length };
+    SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&extra);
+    SendMessageW(editor, EM_REPLACESEL, FALSE, (LPARAM)L"");
+    if (saved.cpMin > cut) saved.cpMin = cut;
+    if (saved.cpMax > cut || saved.cpMax < 0) saved.cpMax = cut;
+    SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&saved);
+    SendMessageW(editor, EM_SETEVENTMASK, 0, (LPARAM)mask);
+    InvalidateRect(editor, NULL, TRUE);
+}
+
+/* editor: the one the shape was touched in. The same note can be open in the main window and popped
+ * out; the change (and its wrapping) is copied from that one to the other, never the other way round. */
+static void ShapesChanged(Note *note, HWND editor)
 {
     if (!note) return;
-    if (note == g_pane_note && g_pane_editor && g_notebook_view) EnsureRoomForShapes(note, g_pane_editor);
-    else EnsureRoomForShapes(note, note->editor);
+    BOOL in_pane = editor && editor == g_pane_editor && note == g_pane_note;
+    int bottom = ShapesLowestBottom(note->shapes);
+    if (!ShapesDragging()) {
+        if (bottom < note->room_bottom - 20) TrimRoomAfterShapes(note, in_pane ? g_pane_editor : note->editor, bottom);
+        note->room_bottom = bottom;
+    }
+    EnsureRoomForShapes(note, in_pane ? g_pane_editor : note->editor);
     MarkNoteModified(note);
     ScheduleSave();
-    if (note == g_pane_note && g_pane_editor && g_notebook_view) MarkPaneEdited(); /* wrapping changed the text's formatting */
+    if (in_pane) MarkPaneEdited(); /* wrapping changed the text's formatting */
+    else NoteEditorChanged(note);
     if (note->editor) InvalidateRect(note->editor, NULL, FALSE);
     if (note == g_pane_note && g_pane_editor) InvalidateRect(g_pane_editor, NULL, FALSE);
 }
@@ -6494,10 +6611,155 @@ static void LinkPasted(Note *note, HWND editor, LONG start, LONG end, const Past
     }
 }
 
+/* ---- GIFs ----
+ * The GIF tab of the Windows emoji panel puts a still picture on the clipboard, plus the web address of the
+ * real GIF. The GIF is fetched and becomes a floating picture, which plays (shapes.c). */
+static BOOL GifAddressFromClipboard(HWND owner, WCHAR *url, int capacity)
+{
+    UINT format = RegisterClipboardFormatW(L"HTML Format");
+    if (!format || !IsClipboardFormatAvailable(format) || !OpenClipboard(owner)) return FALSE;
+    BOOL found = FALSE;
+    HANDLE memory = GetClipboardData(format);
+    const char *html = memory ? (const char *)GlobalLock(memory) : NULL;
+    if (html) {
+        SIZE_T size = GlobalSize(memory);
+        char copy[4096];
+        if (size > 0 && size < sizeof(copy)) {
+            memcpy(copy, html, size);
+            copy[size] = '\0';
+            char *start = strstr(copy, "<!--StartFragment");
+            start = start ? strstr(start, "-->") : NULL;
+            char *end = start ? strstr(start, "<!--EndFragment") : NULL;
+            if (end) {
+                *end = '\0';
+                start += 3;
+                /* only when the picture is all there is: a paragraph copied from a page stays a paragraph */
+                int images = 0;
+                BOOL words = FALSE, in_tag = FALSE;
+                for (char *c = start; *c; ++c) {
+                    if (*c == '<') {
+                        in_tag = TRUE;
+                        if (_strnicmp(c, "<img", 4) == 0) ++images;
+                    } else if (*c == '>') in_tag = FALSE;
+                    else if (!in_tag && !isspace((unsigned char)*c)) words = TRUE;
+                }
+                char *src = images == 1 && !words ? strstr(start, "src=\"https://") : NULL;
+                if (src) {
+                    src += 5;
+                    char *quote = strchr(src, '"');
+                    if (quote && quote - src < capacity) {
+                        *quote = '\0';
+                        char *host = src + 8;
+                        size_t host_length = strcspn(host, "/?#:");
+                        size_t path_length = strcspn(src, "?#");
+                        BOOL known = (host_length >= 10 && _strnicmp(host + host_length - 10, ".giphy.com", 10) == 0) ||
+                                     (host_length >= 10 && _strnicmp(host + host_length - 10, ".tenor.com", 10) == 0);
+                        if (known && path_length > 4 && _strnicmp(src + path_length - 4, ".gif", 4) == 0) {
+                            found = MultiByteToWideChar(CP_UTF8, 0, src, -1, url, capacity) > 0;
+                        }
+                    }
+                }
+            }
+        }
+        GlobalUnlock(memory);
+    }
+    CloseClipboard();
+    return found;
+}
+
+static BOOL DownloadGif(const WCHAR *url, const WCHAR *file)
+{
+    URL_COMPONENTS parts = { 0 };
+    WCHAR host[256], path[2048], extra[2048];
+    parts.dwStructSize = sizeof(parts);
+    parts.lpszHostName = host;
+    parts.dwHostNameLength = _countof(host);
+    parts.lpszUrlPath = path;
+    parts.dwUrlPathLength = _countof(path);
+    parts.lpszExtraInfo = extra;
+    parts.dwExtraInfoLength = _countof(extra);
+    if (!WinHttpCrackUrl(url, 0, 0, &parts) || parts.nScheme != INTERNET_SCHEME_HTTPS) return FALSE;
+    WCHAR object[4100];
+    swprintf(object, _countof(object), L"%ls%ls", path, extra);
+    BOOL ok = FALSE;
+    HINTERNET session = WinHttpOpen(L"Noted", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, 0);
+    HINTERNET connection = session ? WinHttpConnect(session, host, parts.nPort, 0) : NULL;
+    HINTERNET request = connection ? WinHttpOpenRequest(connection, L"GET", object, NULL, NULL, NULL,
+                                                        WINHTTP_FLAG_SECURE) : NULL;
+    if (request) {
+        WinHttpSetTimeouts(request, 5000, 5000, 5000, 8000);
+        DWORD status = 0, size = sizeof(status);
+        if (WinHttpSendRequest(request, NULL, 0, NULL, 0, 0, 0) && WinHttpReceiveResponse(request, NULL) &&
+            WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status,
+                                &size, NULL) && status == 200) {
+            HANDLE out = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, NULL);
+            if (out != INVALID_HANDLE_VALUE) {
+                static BYTE block[65536];
+                DWORD got = 0, written = 0;
+                ULONGLONG total = 0, began = GetTickCount64();
+                ok = TRUE;
+                for (;;) {
+                    if (!WinHttpReadData(request, block, sizeof(block), &got)) { ok = FALSE; break; }
+                    if (!got) break;
+                    if (total == 0 && (got < 4 || memcmp(block, "GIF8", 4) != 0)) { ok = FALSE; break; }
+                    total += got;
+                    if (total > MAX_IMAGE_BYTES || GetTickCount64() - began > 20000 ||
+                        !WriteFile(out, block, got, &written, NULL) || written != got) { ok = FALSE; break; }
+                }
+                if (!total) ok = FALSE;
+                CloseHandle(out);
+                if (!ok) DeleteFileW(file);
+            }
+        }
+    }
+    if (request) WinHttpCloseHandle(request);
+    if (connection) WinHttpCloseHandle(connection);
+    if (session) WinHttpCloseHandle(session);
+    return ok;
+}
+
+/* Puts a GIF file into the note as a floating picture at the cursor, with the text above and below it. */
+static BOOL PlaceGif(Note *note, HWND editor, const WCHAR *file)
+{
+    CHARRANGE selection;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+    POINTL at = { 0, 0 };
+    SendMessageW(editor, EM_POSFROMCHAR, (WPARAM)&at, selection.cpMin);
+    POINT scroll = { 0, 0 };
+    SendMessageW(editor, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    int y = (int)at.y + scroll.y;
+    UpdatePictureDir();
+    if (!ShapesAddPictureAt(editor, &note->shapes, file, at.x > 0 ? (int)at.x : 0, y > 0 ? y : 0, 0, 0, 3)) return FALSE;
+    ShapesChanged(note, editor);
+    return TRUE;
+}
+
+/* TRUE when the paste was a GIF from the web and has been dealt with. */
+static BOOL TryPasteGif(Note *note, HWND editor)
+{
+    WCHAR url[2048];
+    if (!note || note->sealed || note->trashed_day || !GifAddressFromClipboard(editor, url, _countof(url))) return FALSE;
+    WCHAR folder[MAX_PATH], file[MAX_PATH + 40];
+    if (!GetTempPathW(_countof(folder), folder)) return FALSE;
+    swprintf(file, _countof(file), L"%lsnoted-%lu.gif", folder, (unsigned long)GetTickCount());
+    HCURSOR before = SetCursor(LoadCursorW(NULL, IDC_WAIT));
+    BOOL got = DownloadGif(url, file);
+    SetCursor(before);
+    BOOL placed = got && PlaceGif(note, editor, file);
+    if (got) DeleteFileW(file);
+    if (!placed) {
+        MessageBoxW(GetAncestor(editor, GA_ROOT),
+                    L"Noted could not download this GIF. Check that you are online and try again.",
+                    APP_TITLE, MB_OK | MB_ICONINFORMATION);
+    }
+    return TRUE;
+}
+
 /* Copy, cut and paste in a note or the pane, with the links going along. */
 static LRESULT ClipboardWithLinks(Note *note, HWND editor, UINT message, WPARAM wparam, LPARAM lparam,
                                   ShapeSet **shapes, BOOL *changed)
 {
+    if (message == WM_PASTE && TryPasteGif(note, editor)) return 0;
     if (editor == g_pane_editor) FlushPaneToNote();
     CHARRANGE before, after;
     SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&before);
@@ -6529,6 +6791,35 @@ static LRESULT ClipboardWithLinks(Note *note, HWND editor, UINT message, WPARAM 
         g_copied_sequence = GetClipboardSequenceNumber();
     }
     return done;
+}
+
+/* The text control scrolls to its old cursor on the first click after it gets the keyboard. So when a
+ * click brings someone back to a note they had scrolled, a cursor left off the page is first moved to
+ * where they point: otherwise clicking, or right-clicking to copy, jumps away, usually to the top. */
+static LRESULT FocusEditorInPlace(HWND editor, WPARAM wparam, LPARAM lparam)
+{
+    POINT scroll = { 0, 0 };
+    SendMessageW(editor, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    POINT mouse;
+    if (GetCursorPos(&mouse) && WindowFromPoint(mouse) == editor) {
+        RECT page;
+        GetClientRect(editor, &page);
+        CHARRANGE selection;
+        SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+        POINTL from = { 0, 0 }, to = { 0, 0 };
+        SendMessageW(editor, EM_POSFROMCHAR, (WPARAM)&from, selection.cpMin);
+        SendMessageW(editor, EM_POSFROMCHAR, (WPARAM)&to, selection.cpMax < 0 ? selection.cpMin : selection.cpMax);
+        if (to.y < 0 || from.y >= page.bottom) {
+            ScreenToClient(editor, &mouse);
+            LONG at = (LONG)SendMessageW(editor, EM_CHARFROMPOS, 0, (LPARAM)&mouse);
+            CHARRANGE here = { at, at };
+            SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&here);
+            SendMessageW(editor, EM_SETSCROLLPOS, 0, (LPARAM)&scroll);
+        }
+    }
+    LRESULT result = DefSubclassProc(editor, WM_SETFOCUS, wparam, lparam);
+    SendMessageW(editor, EM_SETSCROLLPOS, 0, (LPARAM)&scroll);
+    return result;
 }
 
 /* TRUE when the cursor is inside a table (Tab then moves between its cells, as the control does itself). */
@@ -6618,20 +6909,36 @@ static int EditorFormatKey(HWND editor, UINT message, WPARAM wparam)
     return FALSE;
 }
 
+/* The shapes get their messages through this, so putting the marker down (Esc, typing) is said. */
+static BOOL ShapesMessageSaying(HWND editor, ShapeSet **set, UINT message, WPARAM wparam, LPARAM lparam,
+                                LRESULT *result, BOOL *changed)
+{
+    int before = ShapesTool();
+    BOOL used = ShapesMessage(editor, set, message, wparam, lparam, result, changed);
+    if (before == SHAPE_TOOL_MARKER && ShapesTool() != SHAPE_TOOL_MARKER) {
+        ShowStatusMessage(L"Marker off.");
+        NotedMainMenuRefresh(g_main_menu);
+    }
+    return used;
+}
+
 static LRESULT CALLBACK PaneEditorProc(HWND editor, UINT message, WPARAM wparam,
                                        LPARAM lparam, UINT_PTR id,
                                        DWORD_PTR data)
 {
+    if (message == WM_SETFOCUS) return FocusEditorInPlace(editor, wparam, lparam);
     (void)id;
     (void)data;
     if (g_pane_note && !g_pane_note->sealed) {
         LRESULT used = 0;
         BOOL changed = FALSE;
+        if (message == WM_PAINT && !ShapesDragging() && ShapesLowestBottom(g_pane_note->shapes) > g_pane_note->room_bottom)
+            g_pane_note->room_bottom = ShapesLowestBottom(g_pane_note->shapes);
         if (message == WM_LBUTTONDBLCLK && PictureDoubleClick(g_pane_note, editor, lparam)) return 0;
-        if (ShapesMessage(editor, &g_pane_note->shapes, message, wparam, lparam, &used, &changed)) {
+        if (ShapesMessageSaying(editor, &g_pane_note->shapes, message, wparam, lparam, &used, &changed)) {
             if (changed) {
                 ShapesWrapApply(editor, g_pane_note->shapes);
-                ShapesChanged(g_pane_note);
+                ShapesChanged(g_pane_note, g_pane_editor);
             }
             if (message == WM_LBUTTONUP && !ShapesDragging()) {
                 DropTextCache();
@@ -6642,11 +6949,11 @@ static LRESULT CALLBACK PaneEditorProc(HWND editor, UINT message, WPARAM wparam,
         if (message == WM_COPY || message == WM_CUT || message == WM_PASTE) {
             LRESULT done = ClipboardWithLinks(g_pane_note, editor, message, wparam, lparam,
                                               &g_pane_note->shapes, &changed);
-            if (changed) ShapesChanged(g_pane_note);
+            if (changed) ShapesChanged(g_pane_note, g_pane_editor);
             return done;
         }
         ShapesClipboardHook(editor, &g_pane_note->shapes, message, wparam, lparam, FALSE, &changed);
-        if (changed && message == WM_TIMER) ShapesChanged(g_pane_note);
+        if (changed && message == WM_TIMER) ShapesChanged(g_pane_note, g_pane_editor);
     }
     if (WikiEditorMessage(editor, message, wparam)) return 0;
     if (g_pane_note && !g_pane_note->sealed) {
@@ -7010,7 +7317,7 @@ static BOOL CreateNotebookControls(HWND window)
     if (g_pane_tagbox) {
         SendMessageW(g_pane_tagbox, EM_LIMITTEXT, MAX_NOTE_TAGS_CHARS - 1, 0);
         SendMessageW(g_pane_tagbox, 0x1501 /* EM_SETCUEBANNER */, TRUE,
-                     (LPARAM)L"\U0001F3F7 Tags, e.g. urgent, vendor");
+                     (LPARAM)Tr(L"\U0001F3F7 Tags, e.g. urgent, vendor"));
         SetWindowSubclass(g_pane_tagbox, TagBoxProc, 3, 0);
     }
     g_pane_reminder = CreateWindowExW(
@@ -7035,7 +7342,7 @@ static BOOL CreateNotebookControls(HWND window)
     SendMessageW(g_pane_title, WM_SETFONT, (WPARAM)g_font_title, TRUE);
     TreeView_SetItemHeight(g_section_list, 26); /* after the font, which resets it */
     SendMessageW(g_pane_title, 0x1501 /* EM_SETCUEBANNER */, FALSE,
-                 (LPARAM)L"Untitled note");
+                 (LPARAM)Tr(L"Untitled note"));
     SendMessageW(g_pane_editor, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
                  MAKELONG(12, 12));
     {
@@ -7079,10 +7386,10 @@ static void AlarmRepeatText(int repeat, BOOL friendly, WCHAR *out, size_t capaci
     out[0] = L'\0';
     switch (ALARM_KIND(repeat)) {
     case ALARM_REPEAT_DAILY:
-        wcscpy_s(out, capacity, friendly ? L", every day" : L" (daily)");
+        wcscpy_s(out, capacity, Tr(friendly ? L", every day" : L" (daily)"));
         break;
     case ALARM_REPEAT_WEEKLY:
-        wcscpy_s(out, capacity, friendly ? L", every week" : L" (weekly)");
+        wcscpy_s(out, capacity, Tr(friendly ? L", every week" : L" (weekly)"));
         break;
     case ALARM_REPEAT_DAYS: {
         WCHAR list[40] = L"";
@@ -7090,17 +7397,17 @@ static void AlarmRepeatText(int repeat, BOOL friendly, WCHAR *out, size_t capaci
         for (int i = 0; i < 7; ++i) {
             if (ALARM_MASK(repeat) & (1 << order[i])) {
                 if (list[0]) wcscat_s(list, _countof(list), L", ");
-                wcscat_s(list, _countof(list), days[order[i]]);
+                wcscat_s(list, _countof(list), Tr(days[order[i]]));
             }
         }
         swprintf_s(out, capacity, friendly ? L", every %s" : L" (%s)", list);
         break;
     }
     case ALARM_REPEAT_MONTHLY:
-        wcscpy_s(out, capacity, friendly ? L", every month" : L" (monthly)");
+        wcscpy_s(out, capacity, Tr(friendly ? L", every month" : L" (monthly)"));
         break;
     case ALARM_REPEAT_YEARLY:
-        wcscpy_s(out, capacity, friendly ? L", every year" : L" (yearly)");
+        wcscpy_s(out, capacity, Tr(friendly ? L", every year" : L" (yearly)"));
         break;
     default:
         break;
@@ -7148,11 +7455,11 @@ static void FormatAlarmFriendly(const Note *note, WCHAR *text, size_t capacity)
 
     WCHAR day[48] = L"";
     if (days == 0) {
-        wcscpy_s(day, _countof(day), L"Today");
+        wcscpy_s(day, _countof(day), Tr(L"Today"));
     } else if (days == 1) {
-        wcscpy_s(day, _countof(day), L"Tomorrow");
+        wcscpy_s(day, _countof(day), Tr(L"Tomorrow"));
     } else if (days == -1) {
-        wcscpy_s(day, _countof(day), L"Yesterday");
+        wcscpy_s(day, _countof(day), Tr(L"Yesterday"));
     } else {
         const WCHAR *pattern = days > 1 && days < 7       ? L"dddd"
                                : when.wYear == now.wYear ? L"ddd d MMM"
@@ -7420,6 +7727,7 @@ static void RefreshNoteList(void)
  * when a reminder will go off. */
 static void ShowStatusMessage(const WCHAR *text)
 {
+    text = Tr(text);
     wcscpy_s(g_status_message, _countof(g_status_message), text);
     g_status_since = GetTickCount();
     if (g_manager) {
@@ -9597,6 +9905,7 @@ static void InsertPicture(Note *note)
     /* In the notebook the picture is put into the hidden editor of the note, but the
      * size is worked out from the editor on screen. */
     HWND view = (g_notebook_view && note == g_pane_note && g_pane_editor) ? g_pane_editor : note->editor;
+    if (ShapesFileIsAnimated(path) && PlaceGif(note, view, path)) return;
     if (InsertPictureInto(note->editor, view, note->window, path)) {
         MarkNoteModified(note);
         ScheduleSave();
@@ -9616,6 +9925,16 @@ static BOOL InsertDroppedPictures(HWND editor, HWND owner, HDROP drop, LONG posi
     for (UINT i = 0; i < count; ++i) {
         WCHAR path[MAX_PATH];
         if (DragQueryFileW(drop, i, path, (UINT)_countof(path)) == 0 || !IsPictureFile(path)) continue;
+        if (ShapesFileIsAnimated(path)) {
+            Note *owner_note = editor == g_pane_editor ? g_pane_note : NULL;
+            for (Note *each = g_notes; !owner_note && each; each = each->next) {
+                if (each->editor == editor) owner_note = each;
+            }
+            if (owner_note && !owner_note->sealed && PlaceGif(owner_note, editor, path)) {
+                any = TRUE;
+                continue;
+            }
+        }
         if (InsertPictureInto(editor, editor, owner, path)) {
             any = TRUE;
             SendMessageW(editor, EM_REPLACESEL, TRUE, (LPARAM)L"\r");
@@ -9827,7 +10146,7 @@ static void HandleEditorCommand(Note *note, UINT command)
         SendMessageW(note->editor, WM_PASTE, 0, 0);
         break;
     case IDM_PASTE_PLAIN:
-        PasteNoteInto(note, TRUE);
+        PastePlainAtCursor(note);
         break;
     case IDM_SELECT_ALL:
         SendMessageW(note->editor, EM_SETSEL, 0, -1);
@@ -10531,7 +10850,7 @@ static void TrashNotes(Note **notes, int count)
                               LVIS_SELECTED | LVIS_FOCUSED);
     }
     WikiRestyleAllSoon();
-    ShowTrashStatus(L"Moved", moved, L" to the Trash (kept 30 days). Open Trash on the left to restore.");
+    ShowTrashStatus(Tr(L"Moved"), moved, Tr(L" to the Trash (kept 30 days). Open Trash on the left to restore."));
 }
 
 static void RestoreNotes(Note **notes, int count)
@@ -10556,7 +10875,7 @@ static void RestoreNotes(Note **notes, int count)
     RefreshNoteList();
     WikiRestyleAllSoon();
     if (first) NavigateToNote(first);
-    ShowTrashStatus(L"Restored", restored, L".");
+    ShowTrashStatus(Tr(L"Restored"), restored, L".");
 }
 
 /* Really remove notes, with their version history. No questions asked. */
@@ -10751,6 +11070,21 @@ static void MoveEditorToEndForAppend(Note *note)
         SendMessageW(note->editor, EM_REPLACESEL, TRUE,
                      (LPARAM)L"\r\n");
     }
+}
+
+/* Paste as plain text while writing in a note: at the cursor, over the selection, like Ctrl+V.
+ * (PasteNoteInto is for the list of notes, and adds to the end.) */
+static void PastePlainAtCursor(Note *note)
+{
+    if (!note || !note->editor) return;
+    WCHAR *text = ReadClipboardPlainText(note->window);
+    if (!text) return;
+    if (text[0]) {
+        SendMessageW(note->editor, EM_REPLACESEL, TRUE, (LPARAM)text);
+        MarkNoteModified(note);
+        ScheduleSave();
+    }
+    free(text);
 }
 
 static void PasteNoteInto(Note *note, BOOL plain_text)
@@ -11011,14 +11345,17 @@ static LRESULT CALLBACK EditorSubclassProc(HWND editor, UINT message,
 {
     (void)subclass_id;
     Note *note = (Note *)reference_data;
+    if (note && message == WM_SETFOCUS) return FocusEditorInPlace(editor, wparam, lparam);
     if (note && !note->sealed) {
         LRESULT used = 0;
         BOOL changed = FALSE;
+        if (message == WM_PAINT && !ShapesDragging() && ShapesLowestBottom(note->shapes) > note->room_bottom)
+            note->room_bottom = ShapesLowestBottom(note->shapes);
         if (message == WM_LBUTTONDBLCLK && PictureDoubleClick(note, editor, lparam)) return 0;
-        if (ShapesMessage(editor, &note->shapes, message, wparam, lparam, &used, &changed)) {
+        if (ShapesMessageSaying(editor, &note->shapes, message, wparam, lparam, &used, &changed)) {
             if (changed) {
                 ShapesWrapApply(editor, note->shapes);
-                ShapesChanged(note);
+                ShapesChanged(note, editor);
             }
             if (message == WM_LBUTTONUP && !ShapesDragging()) {
                 DropTextCache();
@@ -11029,11 +11366,11 @@ static LRESULT CALLBACK EditorSubclassProc(HWND editor, UINT message,
         if (message == WM_COPY || message == WM_CUT || message == WM_PASTE) {
             LRESULT done = ClipboardWithLinks(note, editor, message, wparam, lparam, &note->shapes,
                                               &changed);
-            if (changed) ShapesChanged(note);
+            if (changed) ShapesChanged(note, editor);
             return done;
         }
         ShapesClipboardHook(editor, &note->shapes, message, wparam, lparam, FALSE, &changed);
-        if (changed && message == WM_TIMER) ShapesChanged(note);
+        if (changed && message == WM_TIMER) ShapesChanged(note, editor);
     }
     if (note && WikiEditorMessage(editor, message, wparam)) return 0;
     if (note && !note->sealed) {
@@ -11331,6 +11668,8 @@ static BOOL PlaySoundEvent(int id)
 
 /* Dark mode for the Settings window (defined with the other dark-mode code). */
 static BOOL DarkDialogErase(HWND window, HDC dc);
+static void SaveSettings(void);
+static void ApplyThemeEverywhere(void);
 static LRESULT DarkDialogColor(UINT message, HDC dc);
 static void DarkDialogControls(HWND window);
 
@@ -11338,6 +11677,8 @@ static void DarkDialogControls(HWND window);
 #define ID_SET_CATEGORY 4101
 #define ID_SET_MASTER 4102
 #define ID_SET_CLOSE 4103
+#define ID_SET_LANGUAGE 4106
+#define ID_SET_THEME 4107
 #define ID_SET_MODE 4110 /* + sound */
 #define ID_SET_PLAY 4130 /* + sound */
 
@@ -11355,6 +11696,12 @@ typedef struct {
     int desk_count;
     HWND desk_check;
     HWND alarm_check;
+    HWND look_page[8];
+    int look_count;
+    HWND language;
+    HWND theme;
+    BOOL reopen;  /* the theme changed: the window is made again in the new colours */
+    BOOL restart; /* the language changed: Noted closes and opens again */
     BOOL done;
 } SettingsDialog;
 #define ID_SET_PINMODE 4150 /* + mode */
@@ -11382,9 +11729,10 @@ static LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wparam, L
             WS_EX_CLIENTEDGE, L"LISTBOX", L"",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
             12, 12, 150, 440, window, (HMENU)(INT_PTR)ID_SET_CATEGORY, g_instance, NULL);
-        SendMessageW(categories, LB_ADDSTRING, 0, (LPARAM)L"\U0001F50A  Audio");
-        SendMessageW(categories, LB_ADDSTRING, 0, (LPARAM)L"\U0001F4CC  Pinned notes");
-        SendMessageW(categories, LB_ADDSTRING, 0, (LPARAM)L"\U0001F5D2  Desktop notes");
+        SendMessageW(categories, LB_ADDSTRING, 0, (LPARAM)Tr(L"\U0001F3A8  Appearance"));
+        SendMessageW(categories, LB_ADDSTRING, 0, (LPARAM)Tr(L"\U0001F50A  Audio"));
+        SendMessageW(categories, LB_ADDSTRING, 0, (LPARAM)Tr(L"\U0001F4CC  Pinned notes"));
+        SendMessageW(categories, LB_ADDSTRING, 0, (LPARAM)Tr(L"\U0001F5D2  Desktop notes"));
         SendMessageW(categories, LB_SETCURSEL, 0, 0);
         HWND title = CreateWindowExW(0, L"STATIC", L"Audio",
                                      WS_CHILD | WS_VISIBLE, 182, 14, 400, 26, window,
@@ -11416,9 +11764,9 @@ static LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wparam, L
                 0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
                 500, y + 4, 130, 120, window, (HMENU)(INT_PTR)(ID_SET_MODE + i), g_instance,
                 NULL);
-            SendMessageW(dialog->mode[i], CB_ADDSTRING, 0, (LPARAM)L"Off");
-            SendMessageW(dialog->mode[i], CB_ADDSTRING, 0, (LPARAM)L"Main");
-            SendMessageW(dialog->mode[i], CB_ADDSTRING, 0, (LPARAM)L"Alternative");
+            SendMessageW(dialog->mode[i], CB_ADDSTRING, 0, (LPARAM)Tr(L"Off"));
+            SendMessageW(dialog->mode[i], CB_ADDSTRING, 0, (LPARAM)Tr(L"Main"));
+            SendMessageW(dialog->mode[i], CB_ADDSTRING, 0, (LPARAM)Tr(L"Alternative"));
             SendMessageW(dialog->mode[i], CB_SETCURSEL, (WPARAM)g_sound_mode[i], 0);
             dialog->play[i] = CreateWindowExW(
                 0, L"BUTTON", L"\x25B6 Play", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
@@ -11518,8 +11866,41 @@ static LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wparam, L
             dialog->desk_page[dialog->desk_count++] = desk_text;
             dialog->desk_page[dialog->desk_count++] = dialog->desk_check;
         }
+        {
+            /* The Appearance page, the first one. */
+            HWND look_title = CreateWindowExW(0, L"STATIC", L"Appearance", WS_CHILD | WS_VISIBLE, 182, 14, 400, 26,
+                                              window, NULL, g_instance, NULL);
+            HWND language_label = CreateWindowExW(0, L"STATIC", L"Language", WS_CHILD | WS_VISIBLE, 182, 76, 210, 20,
+                                                  window, NULL, g_instance, NULL);
+            HWND language_text = CreateWindowExW(0, L"STATIC", L"The language of Noted's menus and buttons.",
+                                                 WS_CHILD | WS_VISIBLE, 182, 98, 530, 20, window, NULL, g_instance, NULL);
+            dialog->language = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
+                                               182, 124, 240, 300, window, (HMENU)(INT_PTR)ID_SET_LANGUAGE, g_instance, NULL);
+            for (int i = 0; i < LANG_COUNT; ++i) {
+                SendMessageW(dialog->language, CB_ADDSTRING, 0, (LPARAM)I18nLanguageName(i));
+            }
+            SendMessageW(dialog->language, CB_SETCURSEL, (WPARAM)I18nLanguage(), 0);
+            HWND theme_label = CreateWindowExW(0, L"STATIC", L"Dark mode", WS_CHILD | WS_VISIBLE, 182, 190, 210, 20,
+                                               window, NULL, g_instance, NULL);
+            HWND theme_text = CreateWindowExW(0, L"STATIC", L"Light, dark, or the same as Windows.",
+                                              WS_CHILD | WS_VISIBLE, 182, 212, 530, 20, window, NULL, g_instance, NULL);
+            dialog->theme = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
+                                            182, 238, 240, 200, window, (HMENU)(INT_PTR)ID_SET_THEME, g_instance, NULL);
+            SendMessageW(dialog->theme, CB_ADDSTRING, 0, (LPARAM)Tr(L"Same as Windows"));
+            SendMessageW(dialog->theme, CB_ADDSTRING, 0, (LPARAM)Tr(L"Light mode"));
+            SendMessageW(dialog->theme, CB_ADDSTRING, 0, (LPARAM)Tr(L"Dark mode"));
+            SendMessageW(dialog->theme, CB_SETCURSEL, (WPARAM)g_theme_setting, 0);
+            HWND all[] = { look_title, language_label, language_text, dialog->language,
+                           theme_label, theme_text, dialog->theme };
+            for (int i = 0; i < (int)_countof(all); ++i) {
+                HFONT font = i == 0 ? g_font_title : g_font_ui;
+                if (font) SendMessageW(all[i], WM_SETFONT, (WPARAM)font, TRUE);
+                dialog->look_page[dialog->look_count++] = all[i];
+            }
+        }
         SettingsEnableRows(dialog);
         DarkDialogControls(window);
+        for (int i = 0; i < dialog->audio_count; ++i) ShowWindow(dialog->audio_page[i], SW_HIDE);
         /* The Pinned notes page starts hidden (made visible first so it is themed too). */
         for (int i = 0; i < dialog->pin_count; ++i) ShowWindow(dialog->pin_page[i], SW_HIDE);
         for (int i = 0; i < dialog->desk_count; ++i) ShowWindow(dialog->desk_page[i], SW_HIDE);
@@ -11556,14 +11937,34 @@ static LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wparam, L
             if (g_sound_mode[sound] != 0) PlaySoundFile(sound, g_sound_mode[sound] == 2);
         } else if (id == ID_SET_CATEGORY && HIWORD(wparam) == LBN_SELCHANGE) {
             int page = (int)SendMessageW((HWND)lparam, LB_GETCURSEL, 0, 0);
+            for (int i = 0; i < dialog->look_count; ++i) {
+                ShowWindow(dialog->look_page[i], page == 0 ? SW_SHOW : SW_HIDE);
+            }
             for (int i = 0; i < dialog->audio_count; ++i) {
-                ShowWindow(dialog->audio_page[i], page == 0 ? SW_SHOW : SW_HIDE);
+                ShowWindow(dialog->audio_page[i], page == 1 ? SW_SHOW : SW_HIDE);
             }
             for (int i = 0; i < dialog->pin_count; ++i) {
-                ShowWindow(dialog->pin_page[i], page == 1 ? SW_SHOW : SW_HIDE);
+                ShowWindow(dialog->pin_page[i], page == 2 ? SW_SHOW : SW_HIDE);
             }
             for (int i = 0; i < dialog->desk_count; ++i) {
-                ShowWindow(dialog->desk_page[i], page == 2 ? SW_SHOW : SW_HIDE);
+                ShowWindow(dialog->desk_page[i], page == 3 ? SW_SHOW : SW_HIDE);
+            }
+        } else if (id == ID_SET_LANGUAGE && HIWORD(wparam) == CBN_SELCHANGE) {
+            if (SaveAppLanguage(window, (int)SendMessageW(dialog->language, CB_GETCURSEL, 0, 0))) {
+                dialog->restart = TRUE;
+                DestroyWindow(window);
+            } else {
+                SendMessageW(dialog->language, CB_SETCURSEL, (WPARAM)I18nLanguage(), 0);
+            }
+        } else if (id == ID_SET_THEME && HIWORD(wparam) == CBN_SELCHANGE) {
+            int chosen = (int)SendMessageW(dialog->theme, CB_GETCURSEL, 0, 0);
+            if (chosen >= 0 && chosen <= 2 && chosen != g_theme_setting) {
+                g_theme_setting = chosen;
+                SaveSettings();
+                UpdateDarkMode();
+                ApplyThemeEverywhere();
+                dialog->reopen = TRUE;
+                DestroyWindow(window);
             }
         } else if (id >= ID_SET_PINLABEL && id < ID_SET_PINLABEL + 4 && HIWORD(wparam) == STN_CLICKED) {
             SendMessageW(dialog->pin_radio[id - ID_SET_PINLABEL], BM_CLICK, 0, 0);
@@ -11644,6 +12045,8 @@ static void ShowSettingsDialog(HWND owner)
         EnableWindow(owner, TRUE);
         SetForegroundWindow(owner);
     }
+    if (dialog.restart) PostMessageW(owner, WM_COMMAND, IDM_EXIT, 0);
+    else if (dialog.reopen) ShowSettingsDialog(owner);
 }
 
 static void LoadSettings(void)
@@ -12240,8 +12643,8 @@ static void ShowAlarmToast(const Note *note)
     icon.uID = ID_TRAY_ICON;
     icon.uFlags = NIF_INFO;
     icon.dwInfoFlags = NIIF_INFO;
-    wcscpy_s(icon.szInfoTitle, _countof(icon.szInfoTitle), L"Noted reminder");
-    wcsncpy_s(icon.szInfo, _countof(icon.szInfo), note->title[0] ? note->title : L"A note needs your attention",
+    wcscpy_s(icon.szInfoTitle, _countof(icon.szInfoTitle), Tr(L"Noted reminder"));
+    wcsncpy_s(icon.szInfo, _countof(icon.szInfo), note->title[0] ? note->title : Tr(L"A note needs your attention"),
               _TRUNCATE);
     Shell_NotifyIconW(NIM_MODIFY, &icon);
 }
@@ -13443,7 +13846,7 @@ static void HandleCommand(HWND owner, UINT command)
                                : (target == g_pane_editor ? g_pane_note : NULL);
             if (shape_note && NoteExists(shape_note) &&
                 ShapesUndo(shape_note->shapes, command == IDM_REDO, target)) {
-                ShapesChanged(shape_note);
+                ShapesChanged(shape_note, target);
                 break;
             }
             SendMessageW(target, command == IDM_UNDO ? EM_UNDO : EM_REDO, 0, 0);
@@ -13460,7 +13863,7 @@ static void HandleCommand(HWND owner, UINT command)
             break;
         case IDM_PASTE_PLAIN:
             if (current) {
-                PasteNoteInto(current, TRUE);
+                PastePlainAtCursor(current);
             } else if (target == g_pane_editor) {
                 SendMessageW(target, EM_PASTESPECIAL, CF_UNICODETEXT, 0);
             } else {
@@ -13652,7 +14055,7 @@ static void HandleCommand(HWND owner, UINT command)
         break;
     case IDM_ABOUT:
         MessageBoxW(owner,
-                    L"Noted 1.1.0\nA desktop sticky-notes and notebook app written in C.\n"
+                    L"Noted 1.2.0\nA desktop sticky-notes and notebook app written in C.\n"
                     L"Made by - Apofisy -\n"
                     L"Built with AI: the code was written by Claude (Anthropic).\n\n"
                     L"Global hotkeys (when enabled in Tools):\n"
@@ -14394,10 +14797,10 @@ static LRESULT CALLBACK TitleButtonsProc(HWND window, UINT message,
     case WM_NOTIFY: {
         NMTTDISPINFOW *info = (NMTTDISPINFOW *)lparam;
         if (info && info->hdr.code == TTN_GETDISPINFOW) {
-            info->lpszText = info->hdr.idFrom == TITLE_BUTTON_MINIMIZE
+            info->lpszText = (LPWSTR)Tr(info->hdr.idFrom == TITLE_BUTTON_MINIMIZE
                                  ? L"Minimize to taskbar"
                                  : (note->topmost ? L"Stop keeping this note on top of other windows"
-                                                  : L"Keep this note on top of other windows");
+                                                  : L"Keep this note on top of other windows"));
             return 0;
         }
         break;
@@ -14693,7 +15096,7 @@ static LRESULT CALLBACK NoteWindowProc(HWND window, UINT message,
     case WM_COMMAND:
         if (HIWORD(wparam) == EN_CHANGE) {
             if (!note->updating_links) {
-                if (ShapesTextChanged(note->editor, note->shapes)) ShapesChanged(note);
+                if (ShapesTextChanged(note->editor, note->shapes)) ShapesChanged(note, note->editor);
                 UpdateNoteLinksAfterChange(note);
                 MarkNoteModified(note);
                 ScheduleSave();
@@ -14954,7 +15357,7 @@ static void DrawTrashButton(const DRAWITEMSTRUCT *draw)
     RECT name = draw->rcItem;
     name.left += 12;
     SetTextColor(draw->hDC, palette.text);
-    DrawTextW(draw->hDC, L"\U0001F5D1  Trash", -1, &name,
+    DrawTextW(draw->hDC, Tr(L"\U0001F5D1  Trash"), -1, &name,
               DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
     int count = TrashedNoteCount();
     if (count > 0) {
@@ -16423,8 +16826,46 @@ static BOOL PlaceDrawingFloating(Note *note, HWND editor, IStream *stream, int p
     static const int actions[] = { 0, 0, 0, SHAPE_ACTION_FRONT, SHAPE_ACTION_BEHIND, SHAPE_ACTION_SQUARE,
                                    SHAPE_ACTION_TOPBOTTOM };
     ShapesAction(note->shapes, actions[placement], editor);
-    ShapesChanged(note);
+    ShapesChanged(note, editor);
     return TRUE;
+}
+
+static UINT TrackRibbonMenu(HWND window, HMENU menu);
+/* Draw > Marker: pick a colour or a size and the marker is in the hand. */
+static void ShowRibbonMarkerMenu(HWND window)
+{
+    static const WCHAR *names[] = { L"Yellow", L"Green", L"Pink", L"Blue", L"Orange" };
+    static const COLORREF colors[] = { RGB(255, 226, 40), RGB(110, 220, 90), RGB(255, 105, 180),
+                                       RGB(70, 170, 255), RGB(255, 140, 30) };
+    static const WCHAR *sizes[] = { L"Thin", L"Medium", L"Thick" };
+    static const int widths[] = { 10, 18, 32 };
+    HWND editor = RibbonTextEditor();
+    if (!RibbonTextNote() || !editor) return;
+    BOOL on = ShapesTool() == SHAPE_TOOL_MARKER;
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    for (int i = 0; i < 5; ++i)
+        AppendMenuW(menu, MF_STRING | (ShapesMarkerColor() == colors[i] ? MF_CHECKED : 0), 1 + i, names[i]);
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    for (int i = 0; i < 3; ++i)
+        AppendMenuW(menu, MF_STRING | (ShapesMarkerWidth() == widths[i] ? MF_CHECKED : 0), 11 + i, sizes[i]);
+    if (on) {
+        AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(menu, MF_STRING, 20, L"Turn the marker off");
+    }
+    UINT picked = TrackRibbonMenu(window, menu);
+    if (!picked) return;
+    if (picked == 20) {
+        ShapesSetTool(SHAPE_TOOL_NONE);
+        ShowStatusMessage(L"Marker off.");
+    } else {
+        if (picked >= 1 && picked <= 5) ShapesSetMarker(colors[picked - 1], ShapesMarkerWidth());
+        else if (picked >= 11 && picked <= 13) ShapesSetMarker(ShapesMarkerColor(), widths[picked - 11]);
+        ShapesSetTool(SHAPE_TOOL_MARKER);
+        ShowStatusMessage(L"Marker on: draw anywhere on the note. Press Esc when you are done.");
+    }
+    SetFocus(editor);
+    NotedMainMenuRefresh(g_main_menu);
 }
 
 static void RibbonDraw(HWND window, int tool, BOOL markup)
@@ -16435,15 +16876,6 @@ static void RibbonDraw(HWND window, int tool, BOOL markup)
     SketchResult result;
     BOOL quick = !markup && (tool == SKETCH_BOX || tool == SKETCH_CIRCLE || tool == SKETCH_ARROW ||
                              tool == SKETCH_LINE);
-    if (!markup && tool == SKETCH_MARKER) {
-        /* The marker highlights the selected text; with nothing selected it opens the board. */
-        CHARRANGE selection;
-        SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
-        if (selection.cpMax > selection.cpMin) {
-            RibbonFormatCommand(IDM_HIGHLIGHT_YELLOW);
-            return;
-        }
-    }
     if (quick) {
         /* A ready-made shape goes straight into the note as a picture; drag its corner to resize. */
         if (!SketchQuickShape(tool, g_shape_color, &result)) return;
@@ -16543,7 +16975,7 @@ static void ShowShapeColourMenu(HWND window)
         return;
     }
     Note *note = RibbonTextNote();
-    if (note && ShapesStyleSelected(note->shapes, colour, width)) ShapesChanged(note);
+    if (note && ShapesStyleSelected(note->shapes, colour, width)) ShapesChanged(note, RibbonTextEditor());
 }
 
 /* Draw > Floating picture: a picture that is not part of the text. */
@@ -16565,7 +16997,7 @@ static void RibbonFloatingPicture(HWND window)
     if (!NoteExists(note) || RibbonTextEditor() != editor) return;
     if (ShapesAddPicture(editor, &note->shapes, path)) {
         SetFocus(editor);
-        ShapesChanged(note);
+        ShapesChanged(note, editor);
     } else {
         MessageBoxW(window, L"Noted could not use this picture. Try PNG, JPEG, GIF, BMP or TIFF.", APP_TITLE,
                     MB_OK | MB_ICONERROR);
@@ -16707,7 +17139,7 @@ static void MakePictureFloating(HWND window, Note *note, HWND editor)
         MarkNoteModified(note);
         ScheduleSave();
     }
-    ShapesChanged(note);
+    ShapesChanged(note, editor);
     SetFocus(editor);
 }
 
@@ -16786,7 +17218,7 @@ static BOOL PictureDoubleClick(Note *note, HWND editor, LPARAM lparam)
     HWND window = GetAncestor(editor, GA_ROOT);
     int kind = ShapesSelectAt(editor, &note->shapes, screen); /* 1 picture, 2 shape */
     if (kind == 1) {
-        if (ShapesEditPicture(note->shapes, editor)) ShapesChanged(note);
+        if (ShapesEditPicture(note->shapes, editor)) ShapesChanged(note, editor);
         InvalidateRect(editor, NULL, FALSE);
         return TRUE;
     }
@@ -16863,7 +17295,12 @@ static BOOL ShowPictureContextMenu(Note *note, HWND editor, POINT screen)
             AppendMenuW(menu, MF_STRING, 7, L"Line style: solid, dashed, dotted");
         }
         AppendMenuW(menu, MF_STRING, 8, L"Rotate a quarter turn");
-        if (kind == 1) AppendMenuW(menu, MF_STRING, 10, L"Edit in the Drawing board");
+        if (kind == 1 && ShapesSelectedIsAnimated(note->shapes)) {
+            AppendMenuW(menu, MF_STRING, 10, L"Draw over the GIF");
+            AppendMenuW(menu, MF_STRING, 11, L"Edit the GIF frame by frame");
+        } else if (kind == 1) {
+            AppendMenuW(menu, MF_STRING, 10, L"Edit in the Drawing board");
+        }
         AppendMenuW(menu, MF_STRING, 9, L"Fit to the note's width");
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
@@ -16886,14 +17323,16 @@ static BOOL ShowPictureContextMenu(Note *note, HWND editor, POINT screen)
         return TRUE;
     }
     if (command == 10) {
-        if (ShapesEditPicture(note->shapes, editor)) ShapesChanged(note);
+        if (ShapesEditPicture(note->shapes, editor)) ShapesChanged(note, editor);
+    } else if (command == 11) {
+        if (ShapesEditFrames(note->shapes, editor)) ShapesChanged(note, editor);
     } else if (command >= 1 && command <= 9) {
-        if (ShapesAction(note->shapes, actions[command], editor)) ShapesChanged(note);
+        if (ShapesAction(note->shapes, actions[command], editor)) ShapesChanged(note, editor);
     } else if (command == 20) {
         SendMessageW(editor, WM_COPY, 0, 0);
     } else if (command == 21 || command == 22) {
         if (command == 21) SendMessageW(editor, WM_COPY, 0, 0);
-        if (ShapesAction(note->shapes, SHAPE_ACTION_DELETE, editor)) ShapesChanged(note);
+        if (ShapesAction(note->shapes, SHAPE_ACTION_DELETE, editor)) ShapesChanged(note, editor);
     }
     return TRUE;
 }
@@ -16947,13 +17386,13 @@ static void RibbonEditPicture(HWND window)
                     MB_OK | MB_ICONINFORMATION);
         return;
     }
-    if (ShapesEditPicture(note->shapes, editor)) ShapesChanged(note);
+    if (ShapesEditPicture(note->shapes, editor)) ShapesChanged(note, editor);
 }
 
 static void RibbonShapeAction(int action)
 {
     Note *note = RibbonTextNote();
-    if (note && ShapesAction(note->shapes, action, RibbonTextEditor())) ShapesChanged(note);
+    if (note && ShapesAction(note->shapes, action, RibbonTextEditor())) ShapesChanged(note, RibbonTextEditor());
 }
 
 /* ---- Spelling -------------------------------------------------------------- */
@@ -17716,7 +18155,7 @@ static BOOL UnlockLockedNotes(HWND owner)
                L"\U0001F513 %d locked note%s open. They lock again with Lock now or "
                L"when the manager is closed.%s",
                opened, opened == 1 ? L" is" : L"s are",
-               failed ? L" Some could not be opened." : L"");
+               failed ? Tr(L" Some could not be opened.") : L"");
     ShowStatusMessage(message);
     return TRUE;
 }
@@ -18155,7 +18594,6 @@ static UINT RibbonCommandState(UINT command)
     case NOTED_RIBBON_DRAW_ARROW:
     case NOTED_RIBBON_DRAW_BOX:
     case NOTED_RIBBON_DRAW_CIRCLE:
-    case NOTED_RIBBON_DRAW_MARKER:
     case NOTED_RIBBON_SHAPE_PICTURE:
     case NOTED_RIBBON_SHAPE_FLOAT:
     case NOTED_RIBBON_INDENT:
@@ -18178,6 +18616,8 @@ static UINT RibbonCommandState(UINT command)
         return RibbonTextNote() && ShapesHasSelection(RibbonTextNote()->shapes) ? on : 0;
     case NOTED_RIBBON_SHAPE_SELECT:
         return RibbonTextNote() ? on | (ShapesTool() == SHAPE_TOOL_SELECT ? NOTED_RIBBON_CHECKED : 0) : 0;
+    case NOTED_RIBBON_DRAW_MARKER:
+        return RibbonTextNote() ? on | (ShapesTool() == SHAPE_TOOL_MARKER ? NOTED_RIBBON_CHECKED : 0) : 0;
     case NOTED_RIBBON_SHAPE_PEN:
         return RibbonTextNote() ? on | (ShapesTool() == SHAPE_TOOL_PEN ? NOTED_RIBBON_CHECKED : 0) : 0;
     case NOTED_RIBBON_SHAPE_LINE:
@@ -18609,13 +19049,13 @@ static BOOL HandleRibbonCommand(HWND window, UINT command)
     case NOTED_RIBBON_DRAW_ARROW:
     case NOTED_RIBBON_DRAW_BOX:
     case NOTED_RIBBON_DRAW_CIRCLE:
-    case NOTED_RIBBON_DRAW_MARKER:
     case NOTED_RIBBON_DRAW_TEXT: {
         static const int tools[] = { SKETCH_PEN, SKETCH_LINE, SKETCH_ARROW, SKETCH_BOX,
                                      SKETCH_CIRCLE, SKETCH_MARKER, SKETCH_TEXT };
         RibbonDraw(window, tools[command - NOTED_RIBBON_DRAW_PEN], FALSE);
         break;
     }
+    case NOTED_RIBBON_DRAW_MARKER: ShowRibbonMarkerMenu(window); break;
     case NOTED_RIBBON_SHAPE_COLOR:
         ShowShapeColourMenu(window);
         break;
@@ -18701,6 +19141,9 @@ static BOOL HandleRibbonCommand(HWND window, UINT command)
         HandleCommand(window, IDM_HIDE_ALL);
         RefreshNoteList();
         break;
+    case NOTED_RIBBON_APP_LANGUAGE:
+        break; /* it lives in Settings now */
+        break;
     case NOTED_RIBBON_DARK:
         HandleCommand(window, IDM_TOGGLE_DARK);
         break;
@@ -18774,7 +19217,7 @@ static LRESULT CALLBACK ManagerWindowProc(HWND window, UINT message,
         SendMessageW(g_search_edit, EM_LIMITTEXT, 255, 0);
         SetWindowSubclass(g_search_edit, SearchBoxProc, 4, 0);
         SendMessageW(g_search_edit, 0x1501 /* EM_SETCUEBANNER */, FALSE,
-                     (LPARAM)L"Search notes   (Ctrl+K)");
+                     (LPARAM)Tr(L"Search notes   (Ctrl+K)"));
         ListView_SetExtendedListViewStyle(
             g_note_list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
         SetWindowSubclass(g_note_list, PageListProc, 4, 0);
@@ -18791,19 +19234,19 @@ static LRESULT CALLBACK ManagerWindowProc(HWND window, UINT message,
         SendMessageW(g_pane_title, WM_SETFONT, (WPARAM)g_font_title, TRUE);
         LVCOLUMNW column = { 0 };
         column.mask = LVCF_TEXT | LVCF_WIDTH;
-        column.pszText = L"Title";
+        column.pszText = (LPWSTR)Tr(L"Title");
         column.cx = 420;
         ListView_InsertColumn(g_note_list, 0, &column);
-        column.pszText = L"Created";
+        column.pszText = (LPWSTR)Tr(L"Created");
         column.cx = 150;
         ListView_InsertColumn(g_note_list, 1, &column);
-        column.pszText = L"Modified";
+        column.pszText = (LPWSTR)Tr(L"Modified");
         column.cx = 150;
         ListView_InsertColumn(g_note_list, 2, &column);
-        column.pszText = L"Tags";
+        column.pszText = (LPWSTR)Tr(L"Tags");
         column.cx = 130;
         ListView_InsertColumn(g_note_list, 3, &column);
-        column.pszText = L"Reminder";
+        column.pszText = (LPWSTR)Tr(L"Reminder");
         column.cx = 140;
         ListView_InsertColumn(g_note_list, 4, &column);
         RECT client;
@@ -18864,7 +19307,7 @@ static LRESULT CALLBACK ManagerWindowProc(HWND window, UINT message,
         }
         if (LOWORD(wparam) == ID_PANE_EDITOR && HIWORD(wparam) == EN_CHANGE) {
             if (!g_pane_syncing && g_pane_note) {
-                if (ShapesTextChanged(g_pane_editor, g_pane_note->shapes)) ShapesChanged(g_pane_note);
+                if (ShapesTextChanged(g_pane_editor, g_pane_note->shapes)) ShapesChanged(g_pane_note, g_pane_editor);
                 if (GetFocus() == g_pane_editor) g_note_ahead = FALSE; /* typing in the pane: it is the newest */
                 g_pane_dirty = TRUE;
                 SetTimer(window, ID_PANE_SYNC_TIMER, 300, NULL);
@@ -19727,6 +20170,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous,
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
 
     g_instance = instance;
+    {
+        WCHAR settings[MAX_PATH];
+        I18nInit(GetSettingsPath(settings, MAX_PATH) ? settings : NULL);
+    }
     if (!BecomeTheOnlyCopy(command_line && wcsstr(command_line, L"--background"))) return 0;
     g_rich_edit_module = LoadLibraryW(L"Msftedit.dll");
     if (!g_rich_edit_module) {
@@ -19877,5 +20324,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous,
     DestroyAppIcons();
     GdiplusShutdown(g_gdiplus_token);
     FreeLibrary(g_rich_edit_module);
+    if (g_restart_wanted) StartAgain();
     return (int)message.wParam;
 }

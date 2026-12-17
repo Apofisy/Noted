@@ -24,7 +24,8 @@ enum {
     SHAPE_TOOL_TRIANGLE,
     SHAPE_TOOL_ELLIPSE,
     SHAPE_TOOL_PEN, /* freehand, recognised as a line, arrow, box, triangle or circle */
-    SHAPE_TOOL_STEP /* a click puts a numbered circle: 1, 2, 3... */
+    SHAPE_TOOL_STEP, /* a click puts a numbered circle: 1, 2, 3... */
+    SHAPE_TOOL_MARKER /* freehand and see-through, like a highlighter pen */
 };
 
 enum { SHAPE_ACTION_DELETE = 1, SHAPE_ACTION_BEHIND, SHAPE_ACTION_FRONT, SHAPE_ACTION_SQUARE, SHAPE_ACTION_TOPBOTTOM,
@@ -41,6 +42,10 @@ void ShapesSetColor(COLORREF color);
 COLORREF ShapesColor(void);
 void ShapesSetWidth(int width);
 int ShapesWidth(void);
+/* The colour and width (pixels) of new marker strokes. */
+void ShapesSetMarker(COLORREF color, int width);
+COLORREF ShapesMarkerColor(void);
+int ShapesMarkerWidth(void);
 
 /* Paints the shapes over an editor; call it after the editor has painted its text. */
 void ShapesPaint(HWND editor, ShapeSet *set);
@@ -85,6 +90,9 @@ void ShapesFree(ShapeSet **set);
 /* Opens the picture editor (any angle, mirror, pick an area by colour) for the selected floating picture;
  * the result replaces it as a new picture file. Returns TRUE if the picture changed. */
 BOOL ShapesEditPicture(ShapeSet *set, HWND editor);
+/* The selected picture is an animated GIF; it can be edited frame by frame. */
+BOOL ShapesSelectedIsAnimated(ShapeSet *set);
+BOOL ShapesEditFrames(ShapeSet *set, HWND editor);
 
 /* Shapes follow the text: call this after the text of the editor changed. Each shape is tied to the
  * line it sits next to, and moves down or up with it. Returns TRUE if a shape moved. */
@@ -97,6 +105,8 @@ BOOL ShapesUndo(ShapeSet *set, BOOL redo, HWND editor);
 /* Floating pictures: a picture file becomes a shape that sits over or behind the text, can be
  * moved and resized, and keeps its own copy of the file in `directory`. */
 void ShapesSetPictureDir(const WCHAR *directory);
+/* TRUE for a GIF file with more than one frame. */
+BOOL ShapesFileIsAnimated(const WCHAR *file);
 BOOL ShapesAddPicture(HWND editor, ShapeSet **set, const WCHAR *file);
 /* The same at a given place (page coordinates) and size; width 0 = the usual size. `wrap` is 0 (over the text),
  * 2 (square), 3 (top and bottom) or 4 (tight). Used to turn a picture that sat in the line into a floating one. */

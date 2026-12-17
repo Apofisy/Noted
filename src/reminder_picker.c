@@ -8,6 +8,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <wchar.h>
+#include "i18n.h"
 
 #ifdef _MSC_VER
 #include "gdiplus_c_shim.h"
@@ -208,8 +209,8 @@ static void Summary(const Picker *p, WCHAR *out, size_t cap)
     int y, m, d;
     NextFuture(p, &y, &m, &d);
     WCHAR when[96];
-    swprintf_s(when, _countof(when), L"%s %d %s %d at %02d:%02d %s", kShortDays[DayOfWeek(y, m, d)], d,
-               kShortMonths[m - 1], y, p->hour12, p->minute, p->pm ? L"PM" : L"AM");
+    swprintf_s(when, _countof(when), L"%s %d %s %d at %02d:%02d %s", Tr(kShortDays[DayOfWeek(y, m, d)]), d,
+               Tr(kShortMonths[m - 1]), y, p->hour12, p->minute, p->pm ? L"PM" : L"AM");
     WCHAR repeat[120] = L"";
     switch (p->kind) {
     case REMINDER_DAILY:
@@ -221,7 +222,7 @@ static void Summary(const Picker *p, WCHAR *out, size_t cap)
         for (int i = 0; i < 7; ++i) {
             if (p->weekdays & (1 << order[i])) {
                 if (names[0]) wcscat_s(names, _countof(names), L", ");
-                wcscat_s(names, _countof(names), kShortDays[order[i]]);
+                wcscat_s(names, _countof(names), Tr(kShortDays[order[i]]));
             }
         }
         swprintf_s(repeat, _countof(repeat), L"  \x00B7  every week on %s", names[0] ? names : L"?");
@@ -235,7 +236,7 @@ static void Summary(const Picker *p, WCHAR *out, size_t cap)
     }
     case REMINDER_YEARLY:
         swprintf_s(repeat, _countof(repeat), L"  \x00B7  every year on %d %s", p->day,
-                   kShortMonths[p->month - 1]);
+                   Tr(kShortMonths[p->month - 1]));
         break;
     default:
         break;
@@ -409,7 +410,7 @@ static void Text(HDC dc, HFONT font, COLORREF color, const WCHAR *text, RECT r, 
 {
     HGDIOBJ old = SelectObject(dc, font);
     SetTextColor(dc, color);
-    DrawTextW(dc, text, -1, &r, format | DT_SINGLELINE | DT_NOPREFIX);
+    I18nDrawText(dc, text, -1, &r, format | DT_SINGLELINE | DT_NOPREFIX);
     SelectObject(dc, old);
 }
 
@@ -519,7 +520,7 @@ static void Paint(Picker *p, HDC dc)
     Text(dc, p->title_font, c->text, heading, head, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
 
     WCHAR month_title[48];
-    swprintf_s(month_title, _countof(month_title), L"%s %d", kMonths[p->view_month - 1], p->view_year);
+    swprintf_s(month_title, _countof(month_title), L"%s %d", Tr(kMonths[p->view_month - 1]), p->view_year);
     RECT title_r = Box(CAL_X + 44, CAL_HEAD_Y, CAL_W - 88, 34);
     Text(dc, p->bold_font, c->text, month_title, title_r, DT_CENTER | DT_VCENTER);
     RECT arrow = PrevRect();

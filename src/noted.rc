@@ -68,3 +68,6 @@ IDR_APP_PNG RCDATA "../assets/Noted_.png"
 502 RCDATA "../assets/ribbon/eraser.png"
 503 RCDATA "../assets/ribbon/step.png"
 504 RCDATA "../assets/ribbon/cover.png"
+
+/* The interface in other languages (see i18n.h). */
+600 RCDATA "../assets/lang/translations.tsv"

@@ -8,6 +8,7 @@
 #include <wincodec.h>
 #include <math.h>
 #include <wchar.h>
+#include "i18n.h"
 
 namespace {
 
@@ -305,9 +306,10 @@ extern "C" void RdLine(int x1, int y1, int x2, int y2, COLORREF color, float wid
     DeleteObject(pen);
 }
 
-extern "C" void RdText(const wchar_t *text, const RECT *rect, const wchar_t *family,
+extern "C" void RdText(const wchar_t *english, const RECT *rect, const wchar_t *family,
                        float size, int weight, COLORREF color, int align)
 {
+    const wchar_t *text = Tr(english);
     if (!text || !*text) return;
     if (g_drawing) {
         IDWriteTextFormat *format = GetFormat(family, size, weight);
@@ -421,9 +423,10 @@ extern "C" void RdEmoji(const wchar_t *emoji, const RECT *rect, float size,
             dimmed ? RGB(170, 170, 176) : RGB(70, 70, 78), DT_CENTER);
 }
 
-extern "C" int RdMeasure(const wchar_t *text, const wchar_t *family, float size,
+extern "C" int RdMeasure(const wchar_t *english, const wchar_t *family, float size,
                          int weight)
 {
+    const wchar_t *text = Tr(english);
     if (!text || !*text) return 0;
     IDWriteTextFormat *format = GetFormat(family, size, weight);
     if (format) {

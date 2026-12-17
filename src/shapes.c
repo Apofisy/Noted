@@ -21,7 +21,7 @@
 #define HIT_SLOP 7
 #define HANDLE_SIZE 8
 
-enum { K_LINE, K_ARROW, K_RECT, K_TRIANGLE, K_ELLIPSE, K_FREE, K_PICTURE, K_STEP /* a numbered circle */ };
+enum { K_LINE, K_ARROW, K_RECT, K_TRIANGLE, K_ELLIPSE, K_FREE, K_PICTURE, K_STEP /* a numbered circle */, K_MARKER /* a see-through stroke */ };
 
 typedef struct Shape {
     int kind;
@@ -46,8 +46,14 @@ typedef struct Shape {
     int number;      /* K_STEP: the number shown in it */
     WCHAR name[40];  /* K_PICTURE: the file in the pictures folder */
     GpImage *image;  /* K_PICTURE: loaded on first use */
+    WCHAR over[40];  /* K_PICTURE: a see-through drawing shown on top of the picture (for a GIF), or "" */
+    GpImage *over_image;
+    WCHAR proj[40];  /* K_PICTURE: a GIF edited frame by frame: the original GIF and the drawings, to edit again */
     GpImage *cache;  /* K_PICTURE: the picture already scaled to the size it is shown at, so a repaint is a plain copy */
     int cache_w, cache_h;
+    /* K_PICTURE: an animated GIF. frames is 0 until it has been looked at, 1 for a still picture */
+    int frames, frame;
+    DWORD *frame_end; /* when each frame stops being shown, in ms from the start of a round */
     struct Shape *next;
 } Shape;
 
@@ -71,6 +77,15 @@ struct ShapeSet {
 static int g_tool = SHAPE_TOOL_NONE;
 static COLORREF g_color = RGB(225, 38, 38);
 static int g_width = 3;
+static COLORREF g_marker_color = RGB(255, 226, 40);
+static int g_marker_width = 18;
+void ShapesSetMarker(COLORREF color, int width)
+{
+    g_marker_color = color;
+    g_marker_width = width < 4 ? 4 : width > 60 ? 60 : width;
+}
+COLORREF ShapesMarkerColor(void) { return g_marker_color; }
+int ShapesMarkerWidth(void) { return g_marker_width; }
 
 /* what the mouse is doing right now */
 enum { DRAG_NONE, DRAG_CREATE, DRAG_MOVE, DRAG_HANDLE, DRAG_PEN, DRAG_MARQUEE, DRAG_ROTATE };
@@ -128,7 +143,9 @@ static void FreeShape(Shape *s)
     if (!s) return;
     DropPictureCache(s);
     if (s->image) GdipDisposeImage(s->image);
+    if (s->over_image) GdipDisposeImage(s->over_image);
     free(s->mask);
+    free(s->frame_end);
     free(s->points);
     free(s);
 }
@@ -451,7 +468,8 @@ static BOOL HitShape(const Shape *s, POINT p)
         return FALSE;
     default:
         for (int i = 0; i + 1 < s->count; ++i) {
-            if (SegmentDistance(p, s->points[i], s->points[i + 1]) <= HIT_SLOP) return TRUE;
+            double reach = s->kind == K_MARKER && s->width / 2 > HIT_SLOP ? s->width / 2 : HIT_SLOP;
+            if (SegmentDistance(p, s->points[i], s->points[i + 1]) <= reach) return TRUE;
         }
         return s->count == 1 && SegmentDistance(p, s->points[0], s->points[0]) <= HIT_SLOP;
     }
@@ -616,12 +634,53 @@ static Shape *ShapeAt(ShapeSet *set, POINT p)
     return found;
 }
 
-static Shape *ShapeAtText(ShapeSet *set, POINT p)
+/* Whether the page point is on a line of words (from its first letter to its last). */
+static BOOL TextAt(HWND editor, POINT page)
+{
+    POINT scroll = { 0, 0 };
+    SendMessageW(editor, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    POINT client = { page.x, page.y - scroll.y };
+    LONG cp = (LONG)SendMessageW(editor, EM_CHARFROMPOS, 0, (LPARAM)&client);
+    if (cp < 0) return FALSE;
+    LONG line = (LONG)SendMessageW(editor, EM_EXLINEFROMCHAR, 0, cp);
+    LONG start = (LONG)SendMessageW(editor, EM_LINEINDEX, (WPARAM)line, 0);
+    if (start < 0) return FALSE;
+    LONG next = (LONG)SendMessageW(editor, EM_LINEINDEX, (WPARAM)line + 1, 0);
+    LONG length = (LONG)SendMessageW(editor, EM_LINELENGTH, (WPARAM)start, 0);
+    if (length <= 0) return FALSE;
+    if (length > 1023) length = 1023;
+    WCHAR text[1024];
+    TEXTRANGEW range = { { start, start + length }, text };
+    LONG got = (LONG)SendMessageW(editor, EM_GETTEXTRANGE, 0, (LPARAM)&range);
+    LONG first = 0, last = got - 1;
+    while (first < got && text[first] <= L' ') ++first;
+    while (last >= first && text[last] <= L' ') --last;
+    if (first > last) return FALSE; /* an empty line */
+    POINT left = { 0, 0 }, right = { 0, 0 }, below = { 0, 0 };
+    SendMessageW(editor, EM_POSFROMCHAR, (WPARAM)&left, start + first);
+    SendMessageW(editor, EM_POSFROMCHAR, (WPARAM)&right, start + last);
+    HDC dc = GetDC(editor);
+    int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSY) : 96;
+    if (dc) ReleaseDC(editor, dc);
+    int height = MulDiv(20, dpi, 96);
+    if (next > start) {
+        SendMessageW(editor, EM_POSFROMCHAR, (WPARAM)&below, next);
+        int tall = below.y - left.y;
+        if (tall > 0 && tall < MulDiv(60, dpi, 96)) height = tall;
+    }
+    return client.x >= left.x - 3 && client.x <= right.x + MulDiv(14, dpi, 96) &&
+           client.y >= left.y && client.y <= left.y + height;
+}
+
+static Shape *ShapeAtText(HWND editor, ShapeSet *set, POINT p)
 {
     g_skip_back_pictures = TRUE;
     Shape *found = ShapeAt(set, p);
     g_skip_back_pictures = FALSE;
-    return found;
+    if (found) return found;
+    /* a picture behind the text: words over it still take the click, the rest of it selects the picture */
+    found = ShapeAt(set, p);
+    return found && !TextAt(editor, p) ? found : NULL;
 }
 
 /* ---- recognising a freehand stroke ---- */
@@ -789,21 +848,98 @@ static DWORD Argb(COLORREF c)
     return 0xFF000000u | ((DWORD)GetRValue(c) << 16) | ((DWORD)GetGValue(c) << 8) | GetBValue(c);
 }
 
+/* ---- animated GIFs: a floating picture with several frames plays by itself ---- */
+#define ANIM_TIMER 0x5A58
+#ifdef _MSC_VER
+typedef struct { ULONG id; ULONG length; WORD type; void *value; } GifProperty;
+GpStatus WINAPI GdipImageGetFrameCount(GpImage *image, const GUID *dimension, UINT *count);
+GpStatus WINAPI GdipImageSelectActiveFrame(GpImage *image, const GUID *dimension, UINT index);
+GpStatus WINAPI GdipGetPropertyItemSize(GpImage *image, ULONG id, UINT *size);
+GpStatus WINAPI GdipGetPropertyItem(GpImage *image, ULONG id, UINT size, void *buffer);
+#else
+typedef PropertyItem GifProperty;
+#endif
+static const GUID g_frame_time = { 0x6aedbd6d, 0x3fb5, 0x418a, { 0x83, 0xa6, 0x7f, 0x45, 0x22, 0x9d, 0xc8, 0x72 } };
+
+static void ReadFrames(Shape *s)
+{
+    s->frames = 1;
+    s->frame = 0;
+    const WCHAR *dot = wcsrchr(s->name, L'.');
+    if (!s->image || !dot || _wcsicmp(dot, L".gif") != 0 || (s->rot & 3)) return;
+    UINT count = 0;
+    if (GdipImageGetFrameCount(s->image, &g_frame_time, &count) != Ok || count < 2 || count > 5000) return;
+    DWORD *ends = (DWORD *)calloc(count, sizeof(DWORD));
+    if (!ends) return;
+    UINT size = 0;
+    GifProperty *delays = NULL;
+    if (GdipGetPropertyItemSize(s->image, 0x5100, &size) == Ok && size >= sizeof(GifProperty)) {
+        delays = (GifProperty *)malloc(size);
+        if (delays && GdipGetPropertyItem(s->image, 0x5100, size, (void *)delays) != Ok) {
+            free(delays);
+            delays = NULL;
+        }
+    }
+    DWORD at = 0;
+    for (UINT i = 0; i < count; ++i) {
+        DWORD ms = delays && delays->value && i < delays->length / 4 ? ((DWORD *)delays->value)[i] * 10 : 100;
+        if (ms < 20) ms = 100; /* what browsers do with "as fast as possible" */
+        at += ms;
+        ends[i] = at;
+    }
+    free(delays);
+    free(s->frame_end);
+    s->frame_end = ends;
+    s->frames = (int)count;
+}
+
+/* TRUE when the picture should now be showing another frame (which is then selected). */
+static BOOL StepFrame(Shape *s)
+{
+    if (s->frames < 2 || !s->image || !s->frame_end) return FALSE;
+    DWORD t = (DWORD)(GetTickCount64() % s->frame_end[s->frames - 1]);
+    int f = 0;
+    while (f < s->frames - 1 && t >= s->frame_end[f]) ++f;
+    if (f == s->frame) return FALSE;
+    if (GdipImageSelectActiveFrame(s->image, &g_frame_time, (UINT)f) != Ok) return FALSE;
+    s->frame = f;
+    DropPictureCache(s);
+    return TRUE;
+}
+
+static void LoadOverlay(Shape *s)
+{
+    if (s->over_image || !s->over[0] || !g_picture_dir[0]) return;
+    WCHAR path[MAX_PATH * 2];
+    swprintf(path, _countof(path), L"%s\\%s", g_picture_dir, s->over);
+    GdipLoadImageFromFile(path, &s->over_image);
+    for (int i = 0; s->over_image && i < (s->rot & 3); ++i) GdipImageRotateFlip(s->over_image, 1);
+}
+
+/* the picture and, over it, what was drawn on it */
+static void DrawPictureImages(GpGraphics *g, Shape *s, int x, int y, int w, int h)
+{
+    GdipDrawImageRectI(g, s->image, x, y, w, h);
+    if (s->over_image) GdipDrawImageRectI(g, s->over_image, x, y, w, h);
+}
+
 static void DrawPicture(GpGraphics *g, Shape *s, int dy)
 {
+    LoadOverlay(s);
     if (!s->image && s->name[0] && g_picture_dir[0]) {
         WCHAR path[MAX_PATH * 2];
         swprintf(path, _countof(path), L"%s\\%s", g_picture_dir, s->name);
         GdipLoadImageFromFile(path, &s->image);
         for (int i = 0; s->image && i < (s->rot & 3); ++i) GdipImageRotateFlip(s->image, 1);
     }
+    if (s->image && !s->frames) ReadFrames(s);
     RECT r = BoxOf(s);
     if (s->image && s->preview_angle != 0.0) {
         /* being turned with the rotation handle: shown turned about its middle */
         GdipSetInterpolationMode(g, 7);
         GdipTranslateWorldTransform(g, (REAL)(r.left + r.right) / 2.0f, (REAL)(r.top + r.bottom) / 2.0f - (REAL)dy, 0);
         GdipRotateWorldTransform(g, (REAL)s->preview_angle, 0);
-        GdipDrawImageRectI(g, s->image, -(r.right - r.left) / 2, -(r.bottom - r.top) / 2, r.right - r.left, r.bottom - r.top);
+        DrawPictureImages(g, s, -(r.right - r.left) / 2, -(r.bottom - r.top) / 2, r.right - r.left, r.bottom - r.top);
         GdipResetWorldTransform(g);
     } else if (s->image) {
         int w = r.right - r.left, h = r.bottom - r.top;
@@ -818,7 +954,7 @@ static void DrawPicture(GpGraphics *g, Shape *s, int dy)
                     GpGraphics *inner = NULL;
                     if (GdipGetImageGraphicsContext((GpImage *)scaled, &inner) == Ok && inner) {
                         GdipSetInterpolationMode(inner, 7);
-                        GdipDrawImageRectI(inner, s->image, 0, 0, w, h);
+                        DrawPictureImages(inner, s, 0, 0, w, h);
                         GdipDeleteGraphics(inner);
                         s->cache = (GpImage *)scaled;
                         s->cache_w = w;
@@ -835,7 +971,7 @@ static void DrawPicture(GpGraphics *g, Shape *s, int dy)
             }
         }
         GdipSetInterpolationMode(g, 7);
-        GdipDrawImageRectI(g, s->image, r.left, r.top - dy, r.right - r.left, r.bottom - r.top);
+        DrawPictureImages(g, s, r.left, r.top - dy, r.right - r.left, r.bottom - r.top);
     } else {
         GpPen *pen = NULL;
         if (GdipCreatePen1(0xFF999999u, 1.0f, UnitPixel, &pen) == Ok) {
@@ -891,6 +1027,9 @@ static void DrawStep(GpGraphics *g, const Shape *s, int dy)
     if (family) GdipDeleteFontFamily(family);
 }
 
+#ifdef _MSC_VER
+GpStatus WINAPI GdipSetPenLineJoin(GpPen *pen, int join);
+#endif
 static void DrawOne(GpGraphics *g, const Shape *s, int dy)
 {
     if (s->kind == K_PICTURE) {
@@ -902,7 +1041,9 @@ static void DrawOne(GpGraphics *g, const Shape *s, int dy)
         return;
     }
     GpPen *pen = NULL;
-    if (GdipCreatePen1(Argb(s->color), (float)s->width, UnitPixel, &pen) != Ok) return;
+    DWORD ink = s->kind == K_MARKER ? (Argb(s->color) & 0x00FFFFFFu) | 0x66000000u : Argb(s->color);
+    if (GdipCreatePen1(ink, (float)s->width, UnitPixel, &pen) != Ok) return;
+    if (s->kind == K_MARKER) GdipSetPenLineJoin(pen, 2);
     GdipSetPenStartCap(pen, 2);
     GdipSetPenEndCap(pen, 2);
     GdipSetPenLineJoin(pen, 2);
@@ -914,7 +1055,7 @@ static void DrawOne(GpGraphics *g, const Shape *s, int dy)
     }
     GpPoint pts[MAX_FREE_POINTS] = { { 0, 0 } };
     int count = s->count > MAX_FREE_POINTS ? MAX_FREE_POINTS : s->count;
-    int needed = s->kind == K_TRIANGLE ? 3 : s->kind == K_FREE ? 1 : 2;
+    int needed = s->kind == K_TRIANGLE ? 3 : s->kind == K_FREE || s->kind == K_MARKER ? 1 : 2;
     if (count < needed) { /* a damaged shape (from a damaged file): nothing to draw */
         if (tint) GdipDeleteBrush((GpBrush *)tint);
         GdipDeletePen(pen);
@@ -1013,6 +1154,58 @@ static HBITMAP MakeDib(HDC dc, int w, int h, DWORD **bits)
 }
 
 BOOL ShapesDragging(void) { return g_drag != DRAG_NONE; }
+
+/* One tick of the animation timer: each GIF on screen that is due for its next frame is painted again,
+ * by itself and in one copy, so the text is not repainted and nothing flickers. */
+static void AnimateShapes(HWND editor, ShapeSet *set)
+{
+    RECT client;
+    GetClientRect(editor, &client);
+    POINT scroll = { 0, 0 };
+    SendMessageW(editor, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    BOOL any = FALSE;
+    for (Shape *s = set ? set->first : NULL; s; s = s->next) {
+        if (s->kind != K_PICTURE || s->behind || s->frames < 2) continue;
+        RECT box = BoxOf(s), seen;
+        OffsetRect(&box, 0, -scroll.y);
+        if (!IntersectRect(&seen, &box, &client) || !IsWindowVisible(editor) || IsIconic(GetAncestor(editor, GA_ROOT)))
+            continue;
+        any = TRUE;
+        if (g_drag != DRAG_NONE || s->preview_angle != 0.0 || !StepFrame(s)) continue;
+        int w = seen.right - seen.left, h = seen.bottom - seen.top;
+        HDC dc = GetDC(editor);
+        if (!dc) continue;
+        HDC memory = CreateCompatibleDC(dc);
+        HBITMAP bitmap = CreateCompatibleBitmap(dc, w, h);
+        if (memory && bitmap) {
+            HGDIOBJ old = SelectObject(memory, bitmap);
+            RECT all = { 0, 0, w, h };
+            COLORREF paper = GetPixel(dc, client.right - 2, client.bottom - 2);
+            HBRUSH brush = CreateSolidBrush(paper == CLR_INVALID ? RGB(255, 255, 255) : paper);
+            FillRect(memory, &all, brush);
+            DeleteObject(brush);
+            SetViewportOrgEx(memory, -seen.left, -seen.top, NULL);
+            GpGraphics *g = NULL;
+            if (GdipCreateFromHDC(memory, &g) == Ok && g) {
+                GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+                for (Shape *over = s; over; over = over->next) { /* with whatever lies on top of it */
+                    if (!over->behind) DrawOne(g, over, scroll.y);
+                }
+                if (set->all || IsPicked(set, s)) DrawHandles(g, s, scroll.y, !set->all && HasExtras(set));
+                GdipDeleteGraphics(g);
+            }
+            SetViewportOrgEx(memory, 0, 0, NULL);
+            HideCaret(editor);
+            BitBlt(dc, seen.left, seen.top, w, h, memory, 0, 0, SRCCOPY);
+            ShowCaret(editor);
+            SelectObject(memory, old);
+        }
+        if (bitmap) DeleteObject(bitmap);
+        if (memory) DeleteDC(memory);
+        ReleaseDC(editor, dc);
+    }
+    if (!any) KillTimer(editor, ANIM_TIMER); /* painting starts it again */
+}
 
 static void PaintOn(HWND editor, ShapeSet *set, HDC dc, BOOL release);
 
@@ -1122,15 +1315,21 @@ static void PaintOn(HWND editor, ShapeSet *set, HDC dc, BOOL release)
         if (g_drag == DRAG_PEN && g_trail_count > 1) {
             Shape trail;
             memset(&trail, 0, sizeof(trail));
-            trail.kind = K_FREE;
-            trail.color = g_color;
-            trail.width = g_width;
+            trail.kind = g_tool == SHAPE_TOOL_MARKER ? K_MARKER : K_FREE;
+            trail.color = g_tool == SHAPE_TOOL_MARKER ? g_marker_color : g_color;
+            trail.width = g_tool == SHAPE_TOOL_MARKER ? g_marker_width : g_width;
             POINT points[MAX_FREE_POINTS];
             trail.count = SimplifyPoints(g_trail, g_trail_count, 1.0, points, MAX_FREE_POINTS);
             trail.points = points;
             DrawOne(g, &trail, dy);
         }
         GdipDeleteGraphics(g);
+    }
+    for (Shape *s = set ? set->first : NULL; s; s = s->next) {
+        if (s->kind == K_PICTURE && !s->behind && s->frames > 1) {
+            SetTimer(editor, ANIM_TIMER, 30, NULL);
+            break;
+        }
     }
     if (release) ReleaseDC(editor, dc);
 }
@@ -1209,7 +1408,8 @@ static void BuildMask(Shape *s)
         GpGraphics *g = NULL;
         if (GdipCreateFromHDC(memory, &g) == Ok && g) {
             GdipSetInterpolationMode(g, 7);
-            GdipDrawImageRectI(g, s->image, 0, 0, size, size);
+            LoadOverlay(s);
+            DrawPictureImages(g, s, 0, 0, size, size);
             GdipDeleteGraphics(g);
             unsigned short *mask = (unsigned short *)calloc((size_t)size * 2, sizeof(unsigned short));
             if (mask) {
@@ -1551,6 +1751,12 @@ static void ToggleSelection(ShapeSet *set, Shape *hit)
 BOOL ShapesMessage(HWND editor, ShapeSet **setp, UINT message, WPARAM wparam, LPARAM lparam,
                    LRESULT *result, BOOL *changed)
 {
+    if (message == WM_TIMER && wparam == ANIM_TIMER) {
+        AnimateShapes(editor, *setp);
+        *result = 0;
+        *changed = FALSE;
+        return TRUE;
+    }
     if (!setp) return FALSE;
     *result = 0;
     if (g_tool == SHAPE_TOOL_NONE) {
@@ -1565,7 +1771,8 @@ BOOL ShapesMessage(HWND editor, ShapeSet **setp, UINT message, WPARAM wparam, LP
             POINT scroll = { 0, 0 };
             SendMessageW(editor, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
             POINT page = { cursor.x, cursor.y + scroll.y };
-            if (ShapeAtText(existing, page)) {
+            Shape *under = ShapeAtText(editor, existing, page);
+            if (under && under->kind != K_MARKER) {
                 SetCursor(LoadCursorW(NULL, IDC_SIZEALL));
                 *result = TRUE;
                 return TRUE;
@@ -1574,7 +1781,8 @@ BOOL ShapesMessage(HWND editor, ShapeSet **setp, UINT message, WPARAM wparam, LP
         }
         if (message == WM_LBUTTONDOWN) {
             POINT page = PagePoint(editor, lparam);
-            Shape *hit = ShapeAtText(existing, page);
+            Shape *hit = ShapeAtText(editor, existing, page);
+            if (hit && hit->kind == K_MARKER) hit = NULL; /* marked words are still words: Select picks a stroke */
             if (!hit) {
                 if (existing->selected || existing->all) {
                     existing->selected = NULL;
@@ -1745,7 +1953,7 @@ BOOL ShapesMessage(HWND editor, ShapeSet **setp, UINT message, WPARAM wparam, LP
         }
         set->selected = NULL;
         ClearExtras(set);
-        if (g_tool == SHAPE_TOOL_PEN) {
+        if (g_tool == SHAPE_TOOL_PEN || g_tool == SHAPE_TOOL_MARKER) {
             g_drag = DRAG_PEN;
             g_trail_count = 1;
             g_trail[0] = p;
@@ -1896,6 +2104,27 @@ BOOL ShapesMessage(HWND editor, ShapeSet **setp, UINT message, WPARAM wparam, LP
             } else {
                 FreeShape(s);
             }
+        } else if (drag == DRAG_PEN && g_tool == SHAPE_TOOL_MARKER) {
+            /* kept as drawn, and the marker stays in the hand for the next stroke */
+            if (set && g_trail_count >= 2) {
+                POINT points[MAX_FREE_POINTS];
+                int n = 0;
+                for (double loose = 1.0; loose < 200.0; loose *= 2.0) {
+                    n = SimplifyPoints(g_trail, g_trail_count, loose, points, MAX_FREE_POINTS);
+                    if (n < MAX_FREE_POINTS) break;
+                }
+                Shape *s = n >= 2 ? NewShape(K_MARKER, n) : NULL;
+                if (s) {
+                    memcpy(s->points, points, sizeof(POINT) * (size_t)n);
+                    s->color = g_marker_color;
+                    s->width = g_marker_width;
+                    Remember(set);
+                    AddShape(set, s);
+                    AttachShape(editor, s);
+                    *changed = TRUE;
+                }
+            }
+            g_trail_count = 0;
         } else if (drag == DRAG_PEN) {
             if (set && g_trail_count >= 3) {
                 Shape *s = Recognise(g_trail, g_trail_count);
@@ -1949,6 +2178,18 @@ BOOL ShapesMessage(HWND editor, ShapeSet **setp, UINT message, WPARAM wparam, LP
                     swprintf(target, _countof(target), L"%s/%s", g_picture_dir, name);
                     int ow = 0, oh = 0, nw = 0, nh = 0;
                     if (PictureRotateFile(source, s->rot, angle, target, &ow, &oh, &nw, &nh) && ow > 0 && oh > 0) {
+                        if (s->over[0]) {
+                            WCHAR turned[40];
+                            int a = 0, b = 0, c = 0, d = 0;
+                            swprintf(turned, _countof(turned), L"pic%08lX%uv.png", (unsigned long)GetTickCount(), turn_counter);
+                            swprintf(source, _countof(source), L"%s/%s", g_picture_dir, s->over);
+                            WCHAR over_target[MAX_PATH * 2];
+                            swprintf(over_target, _countof(over_target), L"%s/%s", g_picture_dir, turned);
+                            BOOL ok = PictureRotateFile(source, s->rot, angle, over_target, &a, &b, &c, &d);
+                            wcscpy_s(s->over, _countof(s->over), ok ? turned : L"");
+                            if (s->over_image) GdipDisposeImage(s->over_image);
+                            s->over_image = NULL;
+                        }
                         RECT box = BoxOf(s);
                         double scale = (double)(box.right - box.left) / (double)ow;
                         if (scale <= 0.0) scale = 1.0;
@@ -1973,6 +2214,7 @@ BOOL ShapesMessage(HWND editor, ShapeSet **setp, UINT message, WPARAM wparam, LP
                         s->mask = NULL;
                         s->mask_h = 0;
                         s->rot = 0;
+                        s->proj[0] = L'\0';
                         wcscpy_s(s->name, _countof(s->name), name);
                         AttachShape(editor, s);
                         ApplyWrap(editor, s);
@@ -1980,6 +2222,9 @@ BOOL ShapesMessage(HWND editor, ShapeSet **setp, UINT message, WPARAM wparam, LP
                     }
                 }
             }
+        } else if ((drag == DRAG_MOVE || drag == DRAG_HANDLE) && g_last.x == g_start.x && g_last.y == g_start.y) {
+            /* a click that only selects: nothing moved, so nothing to wrap again, save or undo */
+            if (set) ForgetLast(set);
         } else if (drag == DRAG_MOVE || drag == DRAG_HANDLE) {
             for (Shape *s = set ? set->first : NULL; s; s = s->next) {
                 if (IsPicked(set, s)) AttachShape(editor, s);
@@ -2045,6 +2290,7 @@ static void RotateShape(Shape *s)
     if (s->kind == K_PICTURE) {
         s->rot = (s->rot + 1) & 3;
         if (s->image) GdipImageRotateFlip(s->image, 1);
+        if (s->over_image) GdipImageRotateFlip(s->over_image, 1);
         DropPictureCache(s);
         free(s->mask);
         s->mask = NULL;
@@ -2137,6 +2383,52 @@ BOOL ShapesAction(ShapeSet *set, int action, HWND editor)
     return TRUE;
 }
 
+BOOL ShapesSelectedIsAnimated(ShapeSet *set)
+{
+    Shape *s = set ? set->selected : NULL;
+    if (!s || s->kind != K_PICTURE || !s->name[0] || !g_picture_dir[0]) return FALSE;
+    if (s->proj[0]) return TRUE;
+    const WCHAR *dot = wcsrchr(s->name, L'.');
+    if (!dot || _wcsicmp(dot, L".gif") != 0) return FALSE;
+    WCHAR path[MAX_PATH * 2];
+    swprintf(path, _countof(path), L"%s\\%s", g_picture_dir, s->name);
+    return ShapesFileIsAnimated(path);
+}
+
+BOOL ShapesEditFrames(ShapeSet *set, HWND editor)
+{
+    Shape *s = set ? set->selected : NULL;
+    if (!s || !ShapesSelectedIsAnimated(set)) return FALSE;
+    static unsigned counter;
+    WCHAR gif[40], project[40], source[MAX_PATH * 2], gif_path[MAX_PATH * 2], project_path[MAX_PATH * 2];
+    unsigned long tick = (unsigned long)GetTickCount();
+    swprintf(gif, _countof(gif), L"pic%08lX%uf.gif", tick, ++counter);
+    swprintf(project, _countof(project), L"pic%08lX%uf.nfr", tick, counter);
+    swprintf(source, _countof(source), L"%s\\%s", g_picture_dir, s->proj[0] ? s->proj : s->name);
+    swprintf(gif_path, _countof(gif_path), L"%s\\%s", g_picture_dir, gif);
+    swprintf(project_path, _countof(project_path), L"%s\\%s", g_picture_dir, project);
+    HWND owner = editor ? GetAncestor(editor, GA_ROOT) : NULL;
+    BOOL plain = FALSE;
+    if (!SketchEditFrames(owner, source, s->rot, gif_path, project_path, &plain)) return FALSE;
+    Remember(set);
+    DropPictureCache(s);
+    if (s->image) GdipDisposeImage(s->image);
+    s->image = NULL;
+    free(s->frame_end);
+    s->frame_end = NULL;
+    s->frames = s->frame = 0;
+    free(s->mask);
+    s->mask = NULL;
+    s->mask_h = 0;
+    wcscpy_s(s->name, _countof(s->name), gif);
+    wcscpy_s(s->proj, _countof(s->proj), plain ? L"" : project);
+    if (editor) {
+        ApplyWrap(editor, s);
+        InvalidateRect(editor, NULL, FALSE);
+    }
+    return TRUE;
+}
+
 BOOL ShapesEditPicture(ShapeSet *set, HWND editor)
 {
     Shape *s = set ? set->selected : NULL;
@@ -2148,6 +2440,27 @@ BOOL ShapesEditPicture(ShapeSet *set, HWND editor)
     swprintf(target, _countof(target), L"%s\\%s", g_picture_dir, name);
     int old_w = 0, old_h = 0, new_w = 0, new_h = 0;
     HWND owner = editor ? GetAncestor(editor, GA_ROOT) : NULL;
+    const WCHAR *dot = wcsrchr(s->name, L'.');
+    if (s->over[0] || (dot && _wcsicmp(dot, L".gif") == 0)) {
+        /* a GIF keeps moving: what is drawn goes into a file of its own and is shown on top */
+        WCHAR last[MAX_PATH * 2];
+        swprintf(last, _countof(last), L"%s\\%s", g_picture_dir, s->over);
+        BOOL empty = FALSE;
+        if (!SketchEditOverlay(owner, source, s->rot, s->over[0] ? last : NULL, target, &empty)) return FALSE;
+        Remember(set);
+        if (s->over_image) GdipDisposeImage(s->over_image);
+        s->over_image = NULL;
+        wcscpy_s(s->over, _countof(s->over), empty ? L"" : name);
+        DropPictureCache(s);
+        free(s->mask);
+        s->mask = NULL;
+        s->mask_h = 0;
+        if (editor) {
+            ApplyWrap(editor, s);
+            InvalidateRect(editor, NULL, FALSE);
+        }
+        return TRUE;
+    }
     if (!SketchEditFile(owner, source, s->rot, target, &old_w, &old_h, &new_w, &new_h) || old_w <= 0 || old_h <= 0 ||
         new_w <= 0 || new_h <= 0) {
         return FALSE;
@@ -2403,6 +2716,14 @@ void ShapesWrite(ShapeSet *set, FILE *file, const char *tag)
             char name[48];
             WideCharToMultiByte(CP_UTF8, 0, s->name, -1, name, (int)sizeof(name), NULL, NULL);
             fprintf(file, "|%s", name);
+            if (s->over[0]) {
+                WideCharToMultiByte(CP_UTF8, 0, s->over, -1, name, (int)sizeof(name), NULL, NULL);
+                fprintf(file, "|%s", name);
+            }
+            if (s->proj[0]) {
+                WideCharToMultiByte(CP_UTF8, 0, s->proj, -1, name, (int)sizeof(name), NULL, NULL);
+                fprintf(file, "|%s", name);
+            }
         }
         fputc('\n', file);
     }
@@ -2414,7 +2735,7 @@ void ShapesParse(ShapeSet **setp, const char *rest)
     unsigned color = 0;
     int used = 0;
     if (sscanf(rest, "%d|%u|%d|%d|%d%n", &kind, &color, &width, &behind, &n, &used) < 5) return;
-    if (kind < 0 || kind > K_STEP || n < 1 || n > MAX_FREE_POINTS) return;
+    if (kind < 0 || kind > K_MARKER || n < 1 || n > MAX_FREE_POINTS) return;
     if ((kind == K_TRIANGLE && n != 3) || ((kind == K_LINE || kind == K_ARROW || kind == K_RECT ||
                                             kind == K_ELLIPSE || kind == K_PICTURE || kind == K_STEP) && n != 2)) {
         return;
@@ -2422,7 +2743,7 @@ void ShapesParse(ShapeSet **setp, const char *rest)
     Shape *s = NewShape(kind, n);
     if (!s) return;
     s->color = (COLORREF)color;
-    s->width = width < 1 ? 1 : width > 12 ? 12 : width;
+    s->width = width < 1 ? 1 : width > (kind == K_MARKER ? 60 : 12) ? (kind == K_MARKER ? 60 : 12) : width;
     s->behind = behind == 1;
     s->wrap = behind >= 2 && behind <= 4 ? behind : 0;
     const char *p = rest + used;
@@ -2500,6 +2821,20 @@ void ShapesParse(ShapeSet **setp, const char *rest)
                 }
             }
             wcscpy_s(s->name, _countof(s->name), name);
+            for (const char *more = strchr(p + 1, '|'); more; more = strchr(more + 1, '|')) {
+                WCHAR extra[40] = L"";
+                for (int i = 0; i < 39; ++i) {
+                    char c = more[1 + i];
+                    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' ||
+                          c == '_' || c == '-')) {
+                        break;
+                    }
+                    extra[i] = (WCHAR)c;
+                }
+                const WCHAR *kind_of = wcsrchr(extra, L'.');
+                if (kind_of && wcscmp(kind_of, L".png") == 0) wcscpy_s(s->over, _countof(s->over), extra);
+                if (kind_of && wcscmp(kind_of, L".nfr") == 0) wcscpy_s(s->proj, _countof(s->proj), extra);
+            }
         }
         if (!s->name[0]) {
             FreeShape(s);
@@ -2512,6 +2847,18 @@ void ShapesParse(ShapeSet **setp, const char *rest)
 }
 
 /* ---- floating pictures ---- */
+BOOL ShapesFileIsAnimated(const WCHAR *file)
+{
+    const WCHAR *dot = wcsrchr(file, L'.');
+    if (!dot || _wcsicmp(dot, L".gif") != 0) return FALSE;
+    GpImage *image = NULL;
+    UINT count = 0;
+    if (GdipLoadImageFromFile(file, &image) != Ok || !image) return FALSE;
+    if (GdipImageGetFrameCount(image, &g_frame_time, &count) != Ok) count = 0;
+    GdipDisposeImage(image);
+    return count > 1;
+}
+
 BOOL ShapesAddPicture(HWND editor, ShapeSet **setp, const WCHAR *file)
 {
     return ShapesAddPictureAt(editor, setp, file, -1, -1, 0, 0, 0);
@@ -2624,7 +2971,7 @@ int ShapesSelectAt(HWND editor, ShapeSet **setp, POINT screen)
     POINT scroll = { 0, 0 };
     SendMessageW(editor, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
     POINT page = { client.x, client.y + scroll.y };
-    Shape *hit = ShapeAtText(set, page);
+    Shape *hit = ShapeAtText(editor, set, page);
     if (!hit) return 0;
     if (!IsPicked(set, hit)) {
         ClearExtras(set);
@@ -2646,6 +2993,15 @@ int ShapesPictureNames(ShapeSet *set, WCHAR names[][40], int capacity)
             if (_wcsicmp(names[i], s->name) == 0) seen = TRUE;
         }
         if (!seen) wcscpy_s(names[count++], 40, s->name);
+        const WCHAR *extra[] = { s->over, s->proj };
+        for (int e = 0; e < 2 && count < capacity; ++e) {
+            if (!extra[e][0]) continue;
+            seen = FALSE;
+            for (int i = 0; i < count; ++i) {
+                if (_wcsicmp(names[i], extra[e]) == 0) seen = TRUE;
+            }
+            if (!seen) wcscpy_s(names[count++], 40, extra[e]);
+        }
     }
     return count;
 }

@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "i18n.h"
 
 #define KEY_BYTES 32
 #define VERIFY_BYTES 32

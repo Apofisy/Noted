@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <windowsx.h>
 #include <wchar.h>
+#include "i18n.h"
 
 /* ---- Geometry ------------------------------------------------------------ */
 #define TAB_STRIP_H 38
@@ -118,7 +119,7 @@ static const RibbonItem file_items[] = {
     { L"Backup", E_FOLDER, L"Backup folder", L"Open the Backups folder in File Explorer.", NOTED_RIBBON_BACKUP_FOLDER, KIND_SMALL, 0 },
     { L"App", E_ROCKET, L"Start with Windows", L"Open Noted in the background when you sign in.", NOTED_RIBBON_STARTUP, KIND_SMALL, 0 },
     { L"App", E_ZAP, L"Global hotkeys", L"Ctrl+Alt+N makes a note and Ctrl+Alt+H shows or hides all notes, from any program.", NOTED_RIBBON_HOTKEYS, KIND_SMALL, 0 },
-    { L"App", L"\u2699\uFE0F", L"Settings", L"Open the settings: sounds (more will come).", NOTED_RIBBON_SETTINGS, KIND_SMALL, 0 },
+    { L"App", L"\u2699\uFE0F", L"Settings", L"Open the settings: language, dark mode, sounds and more.", NOTED_RIBBON_SETTINGS, KIND_SMALL, 0 },
     { L"App", E_DOOR, L"Exit Noted", L"Save everything and close Noted completely.", NOTED_RIBBON_EXIT, KIND_SMALL, 0 },
 };
 
@@ -130,7 +131,6 @@ static const RibbonItem home_items[] = {
     { L"Notes", E_PIN, L"Pin", L"Keep the selected notes at the top of the list.", NOTED_RIBBON_PIN, KIND_SMALL, 0 },
     { L"Notes", E_BIN, L"Delete", L"Move the selected notes to the Trash (kept 30 days; open Trash on the left to restore them).  Del", NOTED_RIBBON_DELETE, KIND_SMALL, 0 },
     { L"Notes", E_REWIND, L"History", L"See earlier versions of the selected note and go back to one.", NOTED_RIBBON_HISTORY, KIND_LARGE, 0 },
-    { L"Add details", E_RECEIPT, L"Add update", L"Append one time-stamped line to every selected note.\nSelect several notes (Ctrl+click or Shift+click) to update them all at once.", NOTED_RIBBON_ADD_UPDATE, KIND_LARGE, 0 },
     { L"Add details", E_CLOCK, L"Time stamp", L"Type the current date and time at the cursor.", NOTED_RIBBON_TIMESTAMP, KIND_LARGE, 0 },
     { L"Clipboard", E_CLIPBOARD, L"Paste", L"Paste at the cursor.  Ctrl+V\nCtrl+Shift+V pastes plain text.", NOTED_RIBBON_PASTE, KIND_LARGE, 0 },
     { L"Clipboard", E_SCISSORS, L"Cut", L"Cut the selection.  Ctrl+X", NOTED_RIBBON_CUT, KIND_SMALL, 0 },
@@ -168,6 +168,7 @@ static const RibbonItem remind_items[] = {
     { L"Clear", E_NO_BELL, L"Clear", L"Remove the reminders from the selected notes.", NOTED_RIBBON_REMIND_CLEAR, KIND_LARGE, 0 },
 };
 
+#define E_GLOBE_LANG L"\U0001F30D"
 static const RibbonItem view_items[] = {
     { L"Layout", E_NOTEBOOK, L"Notebook", L"Branches and groups, the notes and the note side by side.", NOTED_RIBBON_VIEW_NOTEBOOK, KIND_LARGE, 0 },
     { L"Layout", E_CURL_PAGE, L"List", L"A sortable table of every note with its dates, tags and reminder.", NOTED_RIBBON_VIEW_LIST, KIND_LARGE, 0 },
@@ -177,7 +178,6 @@ static const RibbonItem view_items[] = {
     { L"Panels", E_TABS, L"Branches", L"Show or hide the first column: your branches and groups.", NOTED_RIBBON_SHOW_SECTIONS, KIND_LARGE, 0 },
     { L"Panels", E_PAGE, L"Groups", L"Show or hide the second column: the notes of the picked branch or group.", NOTED_RIBBON_SHOW_PAGES, KIND_LARGE, 0 },
     { L"Panels", E_MEMO, L"Note only", L"Hide both columns so only the note is left.  F11\nPress again to bring them back.", NOTED_RIBBON_NOTE_ONLY, KIND_LARGE, 0 },
-    { L"Theme", E_MOON, L"Dark mode", L"Switch between the light and the dark theme.", NOTED_RIBBON_DARK, KIND_LARGE, 0 },
 };
 
 static const RibbonItem help_items[] = {
@@ -227,6 +227,7 @@ static const RibbonItem format_items[] = {
 static const RibbonItem draw_items[] = {
     { L"Shapes on the note", L"\U0001F5B1\uFE0F", L"Select", L"Click a shape to select it, drag it to move it, drag its handles to resize it.\nDelete removes it. Esc leaves shape mode.", NOTED_RIBBON_SHAPE_SELECT, KIND_LARGE, 0 },
     { L"Shapes on the note", E_PEN, L"Smart pen", L"Draw freely on the note. A line, arrow, box, triangle or circle you draw is recognised and straightened.", NOTED_RIBBON_SHAPE_PEN, KIND_LARGE, 0 },
+    { L"Shapes on the note", E_CRAYON, L"Marker", L"A see-through marker: draw over text, pictures or empty space. Pick its colour and size here. Esc stops.", NOTED_RIBBON_DRAW_MARKER, KIND_LARGE, F_DROPDOWN },
     { L"Shapes on the note", E_RULER, L"Line", L"Drag on the note to draw a line.", NOTED_RIBBON_SHAPE_LINE, KIND_LARGE, 0 },
     { L"Shapes on the note", E_ARROW, L"Arrow", L"Drag from where the arrow starts to where it points.", NOTED_RIBBON_SHAPE_ARROW, KIND_LARGE, 0 },
     { L"Shapes on the note", E_SQUARE, L"Box", L"Drag on the note to draw a box.", NOTED_RIBBON_SHAPE_RECT, KIND_LARGE, 0 },
@@ -246,7 +247,6 @@ static const RibbonItem draw_items[] = {
     { L"Arrange", L"\u2197\uFE0F", L"Make floating", L"Turn the picture you clicked in the text (an inserted picture, a drawing or an emoji) into a floating picture you can move, resize and wrap text around.", NOTED_RIBBON_SHAPE_FLOAT, KIND_SMALL, 0 },
     { L"Arrange", E_BIN, L"Delete shape", L"Remove the selected shape.  Del", NOTED_RIBBON_SHAPE_DELETE, KIND_SMALL, 0 },
     { L"Pictures and text", L"\U0001F9D1\U0000200D\U0001F3A8", L"Drawing board", L"Open the drawing board: a white canvas with layers, a pointer to move what you drew, pen, text, eraser, numbered steps, cover-up boxes and area selection.\nWhen you insert the drawing, choose how it sits with the text: in line, in front, behind, around or above and below.", NOTED_RIBBON_DRAW_PEN, KIND_LARGE, 0 },
-    { L"Pictures and text", E_CRAYON, L"Marker", L"Highlight the selected text in yellow. With nothing selected, opens the drawing board with the see-through marker.", NOTED_RIBBON_DRAW_MARKER, KIND_LARGE, 0 },
     { L"Pictures and text", E_CAMERA, L"Mark up picture", L"Draw arrows, circles and notes on the picture you copied - for example a screenshot taken with Windows+Shift+S - and put it in the note.", NOTED_RIBBON_DRAW_MARKUP, KIND_LARGE, 0 },
 };
 
@@ -349,7 +349,7 @@ typedef struct {
     int group_count;
     int tool_count;
     POINT anchor;
-    wchar_t tip_text[512];
+    wchar_t tip_text[1024];
 } Ribbon;
 
 static Ribbon *GetRibbon(HWND window)
@@ -374,7 +374,7 @@ static void ItemLabel(const RibbonItem *item, wchar_t *text, size_t capacity)
 {
     const wchar_t *label = item->label;
     if (item->command == NOTED_RIBBON_DARK && g_theme_is_dark) label = L"Light mode";
-    _snwprintf_s(text, capacity, _TRUNCATE, L"%s%s", label,
+    _snwprintf_s(text, capacity, _TRUNCATE, L"%s%s", Tr(label),
                  (item->flags & F_DROPDOWN) ? L" \u25BE" : L"");
 }
 
@@ -490,8 +490,8 @@ static void FillTooltip(Ribbon *r, NMTTDISPINFOW *info)
     UINT_PTR id = info->hdr.idFrom;
     if (id == CHEVRON_TOOL_ID) {
         SendMessageW(r->tooltip, TTM_SETTITLEW, TTI_NONE,
-                     (LPARAM)(r->collapsed ? L"Show the ribbon" : L"Hide the ribbon"));
-        wcscpy_s(r->tip_text, 512, L"Double-click any tab to do the same.");
+                     (LPARAM)Tr(r->collapsed ? L"Show the ribbon" : L"Hide the ribbon"));
+        _snwprintf_s(r->tip_text, 1024, _TRUNCATE, L"%s", Tr(L"Double-click any tab to do the same."));
         info->lpszText = r->tip_text;
         return;
     }
@@ -499,12 +499,11 @@ static void FillTooltip(Ribbon *r, NMTTDISPINFOW *info)
     if (index < 0 || index >= r->item_count) return;
     const RibbonItem *item = &ActiveTab(r)->items[index];
     SendMessageW(r->tooltip, TTM_SETTITLEW, TTI_NONE,
-                 (LPARAM)((item->command == NOTED_RIBBON_DARK && g_theme_is_dark) ? L"Light mode" : item->label));
+                 (LPARAM)Tr((item->command == NOTED_RIBBON_DARK && g_theme_is_dark) ? L"Light mode" : item->label));
     if (CommandState(r, item->command) & NOTED_RIBBON_ENABLED) {
-        wcscpy_s(r->tip_text, 512, item->tip);
+        _snwprintf_s(r->tip_text, 1024, _TRUNCATE, L"%s", Tr(item->tip));
     } else {
-        _snwprintf_s(r->tip_text, 512, _TRUNCATE,
-                     L"%s\n\nSelect a note in the list first.", item->tip);
+        _snwprintf_s(r->tip_text, 1024, _TRUNCATE, Tr(L"%s\n\nSelect a note in the list first."), Tr(item->tip));
     }
     info->lpszText = r->tip_text;
 }
