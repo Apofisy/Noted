@@ -1,10 +1,10 @@
 # What's new in Noted
 
-[1.0.0](#100--24-december-2026)
+[1.0.0](#100--25-december-2026)
 
 ---
 
-## 1.0.0 · 24 December 2026
+## 1.0.0 · 25 December 2026
 
 First public release.
 
