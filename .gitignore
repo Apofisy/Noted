@@ -1,0 +1,17 @@
+# build output and the programs (the programs go on the GitHub Release instead)
+build/
+bin/
+dist/
+toolchain/
+
+# anything holding real notes or private backups
+Noted-Data/
+backup-*/
+*-backup/
+*.dat
+settings.ini
+
+# editor and OS files
+.vs/
+*.user
+Thumbs.db

@@ -1,0 +1,28 @@
+name: Idea or wish
+description: Suggest something Noted could do, or do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The task or the moment where Noted gets in your way. This matters more than the exact solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: How you imagine it working. Other apps that do it well are welcome as examples.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of Noted?
+      options:
+        - Sticky notes on the desktop
+        - The notebook window
+        - Lists, to-dos and text
+        - Tables and Excel
+        - Drawing board and pictures
+        - Import (OneNote, files)
+        - Something else
