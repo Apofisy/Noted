@@ -185,6 +185,7 @@ static const RibbonItem view_items[] = {
 };
 
 static const RibbonItem help_items[] = {
+    { L"Help", E_BOOK, L"Learn Noted", L"Open the introduction to Noted on its website, in your browser.", NOTED_RIBBON_LEARN, KIND_LARGE, 0 },
     { L"Help", E_KEYBOARD, L"Shortcuts", L"Every keyboard shortcut in one place.", NOTED_RIBBON_SHORTCUTS, KIND_LARGE, 0 },
     { L"Help", E_INFO, L"About", L"About Noted.", NOTED_RIBBON_ABOUT, KIND_LARGE, 0 },
     { L"Feedback", E_BUG, L"Report a problem", L"Start a bug report on GitHub.  You read it first, and nothing is sent until you press Submit there.", NOTED_RIBBON_REPORT, KIND_LARGE, 0 },

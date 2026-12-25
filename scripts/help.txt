@@ -1,0 +1,595 @@
+=== Get started
+--- introducing-noted | Introducing Noted
+Noted is a free note-taking app for Windows. It gives you sticky notes for the quick things and a notebook for everything you want to keep. Your notes stay on your own PC: there is no account and no cloud.
+
+!tour[A tour of Noted in under two minutes, with narration and captions](noted-tour)
+
+## What you can do with it
+- [Write notes](take-notes.html) with lists, tables, pictures and code.
+- [Draw on a note](draw-on-a-note.html), or use the [Drawing board](drawing-board.html).
+- Put any note on your desktop as a [sticky note](sticky-notes.html), and [set a reminder](reminders.html) on it.
+- [Search](search.html) every page at once.
+- [Bring your notebooks over](import.html) from OneNote.
+- [Lock](locked-notes.html) private notes with a password.
+
+## Carry it on a USB stick
+The portable version needs no installing. Open it from a USB stick and your notes go wherever you go: they are saved on the stick, not on the computer you borrow. See [how to set it up](install-and-remove.html#carry-your-notes-on-a-usb-stick).
+
+![Noted on a USB stick](usb)
+
+## How a notebook is arranged
+![The notebook window](overview)
+
+| Noted | What it is | In OneNote |
+| **Branch** | A heading in capitals that holds groups | Notebook |
+| **Group** | A coloured ball that holds notes | Section |
+| **Note** (page) | What you write in. It can have sub-pages | Page |
+
+You don't have to organise anything. You can simply add notes and search for them later.
+
+Next: [Start using Noted](start-using-noted.html).
+
+--- start-using-noted | Start using Noted
+Inside Noted, **Help > Learn Noted** opens the [introduction](introducing-noted.html) at any time.
+
+![The Home tab: new pages, branches and groups](tab-home)
+
+## Install it
+1. Download **Noted-Setup.exe** from [the download section](../index.html#download).
+2. Run it. It installs Noted for your user only, so no administrator password is needed.
+3. Open **Noted** from the Start menu.
+
+If you would rather not install anything, **Noted-Portable.exe** runs as it is and keeps your notes in a `Noted-Data` folder next to it.
+
+> Windows may say "Windows protected your PC", because Noted is not code-signed yet. See [Windows or antivirus warnings](install-warnings.html).
+
+## Write your first note
+1. Press `Ctrl+N`, or choose **Home > Add page**.
+2. Type a title, then write underneath.
+3. That's all. Noted saves by itself.
+
+## Choose your language
+Open **File > Settings > Appearance** and pick a language. Noted closes and opens again in that language.
+
+--- navigate-your-notes | Navigate your notes
+The Noted window has three columns:
+
+![The three columns of the notebook window](overview)
+![The View tab chooses which columns are shown](tab-view)
+
+- **Left:** All notes, Recent, Pinned, Reminders, your branches and groups, tags, and the Trash.
+- **Middle:** the notes in whatever you picked on the left.
+- **Right:** the open note.
+
+The ribbon across the top has the tabs **File, Home, Format, Insert, Draw, Organize, Remind, Review, View** and **Help**. Double-click a tab to hide the ribbon, and again to bring it back.
+
+## Change what you see
+- **View > List** shows every note in a table you can sort, with dates, tags and reminders. **View > Notebook** brings the columns back.
+- **View > Branches** and **View > Groups** hide or show the two left columns.
+- `F11` shows only the note. Press it again to get the columns back.
+
+To find a note quickly, see [Search your notes](search.html).
+
+--- basic-tasks | Basic tasks
+![The Home tab](tab-home)
+
+| To do this | Do this |
+| Add a note | `Ctrl+N`, or **Home > Add page** |
+| Rename a note | `F2`, or **Home > Rename** |
+| Delete a note | `Del`. It goes to the [Trash](trash-and-history.html) |
+| Select several notes | `Ctrl`+click or `Shift`+click |
+| Put a note on the desktop | `Enter`, double-click it, or press **Pop out** |
+| Find a note | `Ctrl+K` or `Ctrl+E` |
+| Undo and redo | `Ctrl+Z` and `Ctrl+Y` |
+| Print | `Ctrl+P` |
+
+--- new-branch | Create a branch or group
+A branch or a group is Noted's notebook or section.
+
+![Type the name and press OK](new-group)
+
+## Add a branch
+1. Choose **Home > Add branch**, or right-click the left column and choose **New branch**.
+2. Give it a name. It appears in capitals.
+
+## Add a group
+1. Pick the branch it belongs in, if you want it inside one.
+2. Choose **Home > Add group** and give it a name.
+
+## Rearrange
+- Drag a branch up or down.
+- Drag a group onto a branch to put it inside.
+- Right-click a branch or group for more, such as its colour.
+
+--- new-page | Create a new page
+1. Pick a branch or group on the left.
+
+![Add page is the first button on the Home tab](tab-home)
+2. Press `Ctrl+N`, choose **Home > Add page**, or press the **Add page** button above the list.
+
+## Sub-pages
+Right-click a page and choose **Add sub-page**. In the list, `Alt+Up` and `Alt+Down` move a page.
+
+## New note from anywhere
+Turn on **File > Global hotkeys**. Then `Ctrl+Alt+N` makes a new note from any program.
+
+--- saving | Save your notes
+You don't need to save: Noted saves a moment after each change. `Ctrl+S` (**File > Save now**) saves at once if you want to be sure.
+
+![Earlier versions of a page, ready to be brought back](history)
+
+## Where your notes are kept
+| Edition | Folder |
+| Installed | `%APPDATA%\Noted` |
+| Portable | `Noted-Data`, next to the program |
+
+Noted also makes a copy of your notes every day. See [Back up and restore](backup.html).
+
+--- open-noted | Open Noted and your notes
+- Start Noted from the Start menu, or run the portable program.
+- While Noted is running it has an icon in the notification area, next to the clock. Click it to open Noted.
+- Turn on **File > Start with Windows** to have your sticky notes back every time you sign in.
+- To close Noted completely, choose **File > Exit Noted**.
+
+To bring in a file from elsewhere, see [Import your notes](import.html).
+
+--- print | Print a page of your notes
+1. Open the note.
+2. Press `Ctrl+P`, or choose **File > Print**.
+3. Choose your printer and press **Print**. The title is printed with the note.
+
+## Save a note as a PDF
+In the Print window, choose **Microsoft Print to PDF** as the printer, then pick where to save the file.
+
+--- keyboard-shortcuts | Keyboard shortcuts
+The same list is inside Noted, under **Help > Shortcuts**.
+
+![The Help tab opens this list inside Noted](tab-help)
+
+## In the notebook
+| Keys | What they do |
+| `Ctrl+N` | New note |
+| `Ctrl+E` or `Ctrl+K` | Search every note (`Esc` clears it) |
+| `Ctrl+S` | Save now |
+| `F2` | Rename the note |
+| `Del` | Delete the selected notes |
+| `Enter` | Open the note on the desktop |
+| `F11` | Show only the note |
+
+## While typing
+| Keys | What they do |
+| `Ctrl+B` `Ctrl+I` `Ctrl+U` | Bold, italic, underline |
+| `Ctrl+Shift+V` | Paste as plain text |
+| `Ctrl+L` | To-do checkbox |
+| `Ctrl+.` `Ctrl+/` | Bulleted list, numbered list |
+| `Tab` `Shift+Tab` | Indent or outdent a list item; next or previous table cell |
+| `Alt+Shift+Right` `Alt+Shift+Left` | Indent or outdent any paragraph |
+| `Ctrl+Alt+1` `2` `3` `0` | Heading 1, 2, 3, normal text |
+| `Ctrl+Space` | Clear formatting |
+| `Ctrl+F` `Ctrl+H` | Find, replace in this note |
+| `Ctrl+P` | Print |
+| `F7` | Check spelling |
+| `[[` | Link to another note |
+| `Win + .` | Windows emoji panel |
+
+## Drawing board
+| Keys | What they do |
+| `P` `H` `E` `K` `I` `T` | Pencil, highlighter, eraser, fill, colour picker, text |
+| `L` `A` `R` `O` `N` | Line, arrow, rectangle, oval, numbered steps |
+| `S` `F` `W` | Select, free-form select, smart select |
+| `[` `]` `X` | Smaller, larger, swap the two colours |
+| `Ctrl`+wheel, `Space`+drag | Zoom, move the view |
+| `Ctrl+Enter` | Put the drawing in the note |
+
+## From any program
+These work when **File > Global hotkeys** is on.
+
+| Keys | What they do |
+| `Ctrl+Alt+N` | New note |
+| `Ctrl+Alt+H` | Show or hide all notes |
+
+--- sticky-notes | Sticky notes
+Any note can sit on your desktop.
+
+![Three pages on the desktop, each in its own colour](desktop)
+![The Organize tab: Show, Hide and On top](tab-organize)
+![How see-through a note can be](transparency)
+
+## Put a note on the desktop
+- Double-click it in the list, press `Enter`, or press **Pop out**.
+- **Organize > Show** does it for all the selected notes.
+- **View > Show all** and **View > Hide all** work on every note.
+
+Closing or hiding a sticky note does not delete it. It stays in the notebook.
+
+## Make it behave
+- **Organize > On top** keeps it above other windows.
+- **Organize > Colour** changes its colour.
+- **View > Transparency** makes it see-through.
+- **Roll up** in the note's menu shrinks it out of the way.
+- [Set a reminder](reminders.html) to have it speak up.
+
+> Sticky notes have no taskbar buttons of their own. You can turn them on in **File > Settings**, under **Desktop notes**.
+
+--- install-and-remove | Install, update or remove
+## Installed or portable
+- **Noted-Setup.exe** installs for your user, adds Noted to the Start menu and can add a desktop shortcut. No administrator password is needed.
+- **Noted-Portable.exe** needs no installing and keeps its notes in `Noted-Data` beside it, so it can live on a USB stick.
+
+## Carry your notes on a USB stick
+1. Copy **Noted-Portable.exe** to the stick and open it from there.
+2. Your notes are kept in the `Noted-Data` folder beside it, so they go wherever the stick goes.
+3. Close Noted before you pull the stick out.
+
+> Lock private notes with a password, so they stay encrypted if the stick is lost. Keep a second copy of the stick's folder: a lost stick takes its backups with it. On a borrowed PC, leave **Start with Windows** off.
+
+## Update
+Run the newer **Noted-Setup.exe** over the old one. It asks to close Noted if it is open. Your notes stay.
+
+## Remove
+Uninstall Noted from Windows **Settings > Apps**. Your notes stay in your own folder unless you tick **Also delete my notes, backups and settings**.
+
+> That box cannot be undone. [Make a backup](backup.html) first if you are not sure.
+
+=== Take notes
+--- take-notes | Write a note
+Click in the note and type. The **Home** tab has the everyday buttons.
+
+!clip[Typing a page: headings, a list and to-dos](lists-clip)
+
+- **Paste:** `Ctrl+V`. Use `Ctrl+Shift+V` for plain text, without the formatting it came with.
+- **Time stamp:** **Home > Time stamp** types the date and time where you are.
+- **Spelling:** **Review > Check as you type** underlines mistakes in red. Right-click a word for suggestions. `F7` checks the whole note.
+- **Word count:** **Review > Word count**.
+
+Then see [Text and headings](format-text.html) and [Lists and to-dos](lists.html).
+
+--- import | Import your notes
+## From OneNote
+You need the OneNote desktop app for Windows (the one that comes with Microsoft 365 or Office, also free on its own).
+
+1. Open OneNote and wait until your notebooks have synced.
+2. In Noted, choose **File > Import > From OneNote**.
+3. Pick one notebook or all of them, including Quick Notes.
+
+Each notebook becomes a branch, each section a group, and each page a note, with sub-pages kept. Text, headings, lists, to-dos, tables, links and pictures come along.
+
+> Handwriting and attached files stay in OneNote, and each page says where they were. OneNote itself is not changed.
+
+Noted holds up to 500 notes. If something goes wrong, see [OneNote import problems](onenote-problems.html).
+
+## From a text file
+Choose **File > Import** and pick a `.txt` or `.rtf` file. It becomes a new note.
+
+--- spelling | Spelling and word count
+![The Review tab: spelling, language and word count](tab-review)
+
+- **Review > Check as you type** underlines misspelled words in red. Right-click a word for suggestions.
+- **Review > Spelling**, or `F7`, checks the open note.
+- **Review > Language** chooses the language to check in. To get another one, add it in Windows under **Settings > Time & language > Language & region**.
+- **Review > Word count** counts words and characters.
+
+The spelling language is separate from the language of Noted's menus.
+
+=== Format notes
+--- format-text | Text and headings
+The **Format** tab changes the text you have selected.
+
+![The Format tab](tab-format)
+![Heading styles](styles)
+![Text colours](text-color)
+![Highlight colours](highlight)
+
+- **Bold, italic, underline:** `Ctrl+B`, `Ctrl+I`, `Ctrl+U`. There is also strikethrough.
+- **Font and size:** **Font**, **Bigger**, **Smaller** and **Size**.
+- **Colour:** **Text colour** and **Highlight**.
+- **Line up:** **Left**, **Center** or **Right**.
+- **Change case:** UPPERCASE, lowercase or Title Case.
+
+## Headings
+| Keys | Style |
+| `Ctrl+Alt+1` | Heading 1 |
+| `Ctrl+Alt+2` | Heading 2 |
+| `Ctrl+Alt+3` | Heading 3 |
+| `Ctrl+Alt+0` | Normal text |
+| `Ctrl+Space` | Clear formatting |
+
+--- lists | Lists and to-dos
+Type one of these at the start of a line, followed by a space, and the list starts by itself.
+
+!clip[Press Enter and the next number appears; Tab makes a sub-item](lists-clip)
+
+| Type | You get |
+| `-` or `*` | Bullets |
+| `1.` or `1)` | Numbers |
+| `a.` `a)` or `A.` | Letters |
+| `i.` or `I.` | Roman numbers |
+| `[]` | To-do checkboxes |
+
+- `Enter` starts the next item. `Enter` on an empty item ends the list.
+- `Tab` makes a sub-item. `Shift+Tab` brings it back.
+- `Ctrl+L` turns lines into to-dos, `Ctrl+.` into bullets, `Ctrl+/` into a numbered list.
+
+=== Add or insert
+--- tables | Tables and Excel
+![Point at the size you want](tablegrid)
+!clip[Filling in a table](table-clip)
+
+## Make a table
+1. Choose **Insert > Table** and pick its size.
+2. Type. `Tab` goes to the next cell, `Shift+Tab` goes back, and `Tab` in the last cell adds a row.
+
+Right-click a table for merging, splitting, colours, borders, a header row and **Fit table to page width**.
+
+## Bring data in
+- Choose **Insert > Table** and then the Excel or CSV entry under the grid, or right-click in a note and choose **Insert a table from an Excel or CSV file**. Noted reads `.xlsx` and `.csv` files, up to 2,000 rows and 63 columns.
+- Or copy cells in Excel and paste them into the note.
+
+## Take data out
+Right-click the table, then **Excel and CSV**: save it as an Excel or CSV file, or copy it to paste into Excel.
+
+> A table with merged cells cannot be sorted.
+
+--- pictures | Pictures, GIFs and emoji
+![The Insert tab](tab-insert)
+![The emoji picker](emoji)
+
+- **Picture:** **Insert > Picture** takes PNG, JPEG, GIF, BMP or TIFF. You can also paste one.
+- **Screenshot:** take it with `Windows+Shift+S`, then paste it, or choose **Draw > Mark up picture** to draw on it first.
+- **Emoji:** **Insert > Emoji**, or `Win + .` for the Windows panel.
+
+Right-click a picture to change how text flows around it, or to edit it.
+
+## GIFs
+Right-click a GIF to draw over it while it plays, or to edit it frame by frame.
+
+--- links | Links between notes and to the web
+![Type two square brackets and pick a page](note-link)
+
+## Link to another note
+Type `[[` and pick a note, or choose **Insert > Note link**. To copy a link to a page, right-click it in the list and choose **Copy link to page**.
+
+## Link to a website or file
+Choose **Insert > Link**. If you select words first, they become the text of the link.
+
+> For your safety, Noted does not run programs or scripts from a link, and it asks before opening a file or folder.
+
+--- code-and-more | Code, dividers and file paths
+![The Insert tab](tab-insert)
+
+- **Code:** **Insert > Code** opens a window where you pick a language, type or paste code, and add it as a coloured block. `Ctrl+Enter` inserts it.
+- **Divider:** **Insert > Divider** draws a line across the note.
+- **File path:** **Insert > File path** types the full path of a file on your PC.
+- **Time stamp:** **Home > Time stamp**.
+
+--- table-style | Style and sort a table
+Right-click a table for these.
+
+![A table with a heading row](table)
+
+## Rows, columns and cells
+- Insert a row above or below, or a column to the left or right.
+- Delete rows, columns or the whole table. `Ctrl+Z` brings a table back.
+- **Merge cells** with a neighbour, or **Split cells** into 2 to 10.
+
+## Look
+- **Shading** colours cells.
+- **Borders** sets their colour and thickness. **Hide borders** removes them.
+- **Header row** marks the first row as the heading.
+- **Fit table to page width** brings a wide table back inside the note.
+
+## Sort
+**Sort ascending**, **Sort descending** or **Sort selected rows**. A table with merged cells cannot be sorted.
+
+--- code-blocks | Code blocks
+1. Choose **Insert > Code**.
+
+!clip[Writing a code block: the colours appear as you type](code-clip)
+2. Pick the language, then type or paste the code. The words of the language are coloured.
+3. Press `Ctrl+Enter` to put it in the note.
+
+Languages include C, C++, C#, Java, JavaScript, TypeScript, Python, Go, Rust, SQL, Lua, GDScript, PowerShell, Shell, HTML and CSS, and plain text.
+
+=== Draw and sketch
+--- draw-on-a-note | Draw on a note
+The **Draw** tab draws straight on the note.
+
+!clip[Boxes, an arrow and numbered steps, drawn on the page](shapes-clip)
+![The Draw tab](tab-draw)
+
+- **Smart pen:** draw freely. Lines, arrows, boxes, triangles and circles are tidied up for you.
+- **Marker:** see-through, to mark text or pictures.
+- **Line, Arrow, Box, Triangle, Circle:** drag on the note.
+- **Numbered step:** each click puts the next number. Delete one and the others renumber.
+
+Click **Select** to move or resize a shape, `Del` removes it, and `Esc` leaves drawing. **Shape style** sets colour and thickness, and **Fill**, **Line style** and **Wrap text** change the selected shape.
+
+--- drawing-board | The Drawing board
+The Drawing board is a bigger canvas with layers, like a small paint program.
+
+!clip[Drawing a small diagram on the board](board-clip)
+![The drawing, inserted into the page](inserted)
+
+## Open it
+- **Draw > Drawing board** for an empty canvas.
+- Double-click a picture in a note to edit that picture.
+
+## What it has
+Pencil, highlighter, eraser, fill, colour picker, text, lines, arrows, shapes, numbered steps, cover-up boxes, selections, crop, resize, rotate, flip and layers.
+
+Press **Save to note** (or `Ctrl+Enter`) when you are done. For a new drawing you can choose how it sits with the text: in line, in front, behind, around, or above and below.
+
+--- gifs | Edit a GIF
+Insert a GIF like any picture with **Insert > Picture**, then right-click it.
+
+- **Draw over the GIF** adds your drawing while it keeps playing.
+- **Edit the GIF frame by frame** opens its frames so you can change them one at a time.
+
+=== Share and back up
+--- share | Share a note
+Noted does not upload or sync anything. You choose what leaves your PC.
+
+- **Email:** **File > Email draft** opens the note as a draft in your mail app. Nothing is sent until you press Send there.
+- **File:** **File > Export** saves the note as `.rtf` or `.txt`.
+- **PDF:** see [Print a page](print.html).
+
+> Exported files and email drafts carry the text and the pictures in the text, but not drawn shapes or floating pictures. Noted warns you first. A locked note must be unlocked before you can share it.
+
+--- backup | Back up and restore
+Noted makes a backup once a day and keeps the latest 30.
+
+- **File > Back up now** makes one at once.
+- **File > Backup folder** shows the backups.
+- **File > Restore** replaces your notes with a backup. Your current notes are backed up first.
+
+## Move to another PC
+1. On the old PC, choose **File > Back up now**, then **Backup folder**.
+2. Copy the newest backup to the new PC.
+3. On the new PC, choose **File > Restore** and pick it.
+
+> Keep a copy of a backup somewhere other than this PC now and then, such as a USB stick.
+
+=== Stay organised
+--- tags-and-pins | Tags, colours and pins
+![Giving a page a tag](tags)
+![The Organize tab](tab-organize)
+![Colours for a sticky note](color)
+
+- **Tags:** **Organize > Tags**, or the Tags box above a note. Write `Animal/Wild` to make a tag inside another. Your tags are listed on the left.
+- **Colour:** **Organize > Colour** colours the selected notes.
+- **Pin:** **Home > Pin** keeps notes at the top of the list you pinned them in.
+
+--- search | Search your notes
+!clip[Searching every page for one word](search-clip)
+![Find inside the open page](find)
+
+- `Ctrl+K` or `Ctrl+E` searches every note: titles, text, tags, dates and reminders. `Esc` clears the search.
+- `Ctrl+F` finds words in the open note.
+- `Ctrl+H` replaces words in the open note.
+
+**Home > Search** has the same three.
+
+--- reminders | Reminders
+1. Select one or more notes.
+
+![Pick a day, a time and how often](remind-custom)
+![The Remind tab](tab-remind)
+2. On the **Remind** tab choose **In 10 min**, **In 1 hour**, **Tomorrow 9:00** or **Pick a time**.
+3. For something regular, turn on **Daily** or **Weekly**.
+
+When the time comes, Noted plays a sound and asks you to snooze for 10 minutes or 1 hour, or to dismiss. **Clear** removes a reminder.
+
+> Noted has to be running to remind you. Turn on **File > Start with Windows** so it always is.
+
+--- locked-notes | Locked notes
+A locked note is stored encrypted (AES-256) and stays hidden until you type your password.
+
+![Choosing the password](lock)
+![The Review tab holds the lock buttons](tab-review)
+
+1. Choose **Review > Password** and set your Noted password.
+2. **Write down the recovery code** that is shown, and keep it somewhere safe.
+3. Select a note and choose **Review > Lock**.
+
+**Unlock** opens locked notes. **Lock now** hides them again, and they also lock when you close the Noted window. Locked notes keep no version history.
+
+> Without the password or the recovery code, nobody can open a locked note, not even the author of Noted. See [Forgot your password](forgot-password.html).
+
+--- trash-and-history | Trash and history
+![Earlier versions of a page](history)
+
+## Get a deleted note back
+Deleted notes stay in the Trash for 30 days. Open **Trash** on the left, right-click the note and choose **Restore**.
+
+## Go back to an earlier version
+Select the note and choose **Home > History**. Noted saves a version a few minutes after you change a note.
+
+--- settings | Settings
+Open **File > Settings** for the language, light or dark mode, sounds, pinned notes and desktop notes.
+
+![The settings window](settings)
+
+Also on the **File** tab: **Start with Windows** and **Global hotkeys**.
+
+--- appearance | Dark mode and language
+Open **File > Settings > Appearance**.
+
+![Language and dark mode in the settings](settings)
+![Noted in dark mode](dark)
+
+- **Dark mode:** light, dark, or the same as Windows.
+- **Language:** English, Deutsch, Español, Français, Italiano, Português, 简体中文, हिन्दी or Polski. Noted saves your notes, closes and opens again.
+
+The installer and uninstaller follow your language too.
+
+--- sounds-and-alerts | Sounds and desktop notes
+Open **File > Settings**.
+
+![The settings window: Audio and Desktop notes are on the left](settings)
+
+## Sounds
+Noted plays a short sound for a new note, moving a note to the Trash, restoring it, deleting for good, a reminder and locking. You can turn sounds off, or choose between two versions of each.
+
+## Desktop notes
+- **Show every note on the desktop in the taskbar** gives each sticky note its own taskbar button.
+- **When a reminder goes off, bring the note to the front and shake it** makes reminders hard to miss.
+
+## Pinned notes
+Choose where pinned notes sit in a list: newest on top, always on top in the order you pinned them, or each in the row where you pinned it.
+
+=== Troubleshoot problems
+--- install-warnings | Windows or antivirus warnings
+## "Windows protected your PC"
+Noted is not code-signed yet, so Windows SmartScreen may show this. Click **More info**, then **Run anyway**.
+
+## Your antivirus removed the file
+Some antivirus programs distrust new, unsigned programs. Download only from [the official page](../index.html#download), compare the SHA-256 checksum in the release notes, and if it matches you can restore the file in your antivirus.
+
+To get a file's checksum, run this in PowerShell, with the path of your download:
+
+`Get-FileHash .\Noted-Setup.exe`
+
+## The installer says Noted is open
+Close it first: **File > Exit Noted**, or right-click its icon next to the clock and choose Exit.
+
+--- onenote-problems | OneNote import problems
+- **"OneNote is not installed":** install the OneNote desktop app, sign in, and check that your notebooks appear in it.
+- **No notebooks listed:** open OneNote, wait until it has finished syncing, then try again.
+- **A section is missing:** sections locked with a password must be unlocked in OneNote first.
+- **Handwriting or files are missing:** those stay in OneNote. Each imported page says where they were.
+- **Too many pages:** Noted holds up to 500 notes. Import one notebook at a time, or delete notes you don't need and empty the Trash.
+
+--- missing-notes | A note is missing
+Try these in order.
+
+1. Press `Ctrl+K` and search for words in it.
+2. Click **All notes** on the left.
+3. Look in the [Trash](trash-and-history.html).
+4. If its text changed, use **Home > History**.
+5. [Restore a backup](backup.html).
+
+If a sticky note is not on the desktop, double-click it in the list, or press `Ctrl+Alt+H` if global hotkeys are on.
+
+> The installed and the portable edition keep separate notes. If everything seems gone, check that you opened the same one as before.
+
+--- forgot-password | Forgot your password
+1. Choose **Review > Forgot password?**
+2. Type your recovery code.
+3. Set a new password.
+
+This works only if a recovery code was made for that password. If you still know your password but never saved a code, choose **Review > Recovery code** now.
+
+> There is no other way in. Without the password or the recovery code, locked notes cannot be opened.
+
+--- report-a-problem | Report a problem or suggest an idea
+![The Help tab: Report a problem and Suggest an idea](tab-help)
+
+## Report a problem
+Choose **Help > Report a problem**. Your browser opens a report form on GitHub with the version of Noted and Windows filled in.
+
+If Noted closed unexpectedly, it offers this the next time it starts, with a short technical report. It holds no notes, titles or file names.
+
+**Nothing is sent unless you press Submit on GitHub.** You need a free GitHub account. You can also [open the form directly](https://github.com/Apofisy/Noted/issues/new/choose).
+
+## Suggest an idea
+Choose **Help > Suggest an idea**.

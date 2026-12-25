@@ -139,7 +139,8 @@ enum {
     NOTED_RIBBON_APP_LANGUAGE,  /* the menu with the interface languages */
     NOTED_RIBBON_REPORT,        /* Help > Report a problem */
     NOTED_RIBBON_SUGGEST,       /* Help > Suggest an idea */
-    NOTED_RIBBON_LAST = NOTED_RIBBON_SUGGEST,
+    NOTED_RIBBON_LEARN,         /* Help > Learn Noted */
+    NOTED_RIBBON_LAST = NOTED_RIBBON_LEARN,
     /* Kept for older callers: toggles between notebook and list view. */
     NOTED_RIBBON_VIEW
 };

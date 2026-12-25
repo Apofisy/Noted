@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Code blocks - Noted help</title>
+<meta name="description" content="Noted help: Code blocks.">
+<link rel="icon" type="image/png" href="../favicon.png">
+<link rel="stylesheet" href="help.css">
+</head>
+<body>
+<!-- Built by scripts/make-help.py from scripts/help.txt. Change that file, not this one. -->
+<nav class="top">
+  <a class="logo" href="../index.html"><img src="../logo.png" alt="">Noted <span>Help</span></a>
+  <a href="../index.html">Website</a>
+  <a class="btn" href="../index.html#download">Download</a>
+</nav>
+<div class="layout">
+  <aside>
+    <details class="drawer" open>
+      <summary>Help topics</summary>
+      <details><summary>Get started</summary><ul>
+<li><a href="introducing-noted.html">Introducing Noted</a></li>
+<li><a href="start-using-noted.html">Start using Noted</a></li>
+<li><a href="navigate-your-notes.html">Navigate your notes</a></li>
+<li><a href="basic-tasks.html">Basic tasks</a></li>
+<li><a href="new-branch.html">Create a branch or group</a></li>
+<li><a href="new-page.html">Create a new page</a></li>
+<li><a href="saving.html">Save your notes</a></li>
+<li><a href="open-noted.html">Open Noted and your notes</a></li>
+<li><a href="print.html">Print a page of your notes</a></li>
+<li><a href="keyboard-shortcuts.html">Keyboard shortcuts</a></li>
+<li><a href="sticky-notes.html">Sticky notes</a></li>
+<li><a href="install-and-remove.html">Install, update or remove</a></li>
+</ul></details>
+<details><summary>Take notes</summary><ul>
+<li><a href="take-notes.html">Write a note</a></li>
+<li><a href="import.html">Import your notes</a></li>
+<li><a href="spelling.html">Spelling and word count</a></li>
+</ul></details>
+<details><summary>Format notes</summary><ul>
+<li><a href="format-text.html">Text and headings</a></li>
+<li><a href="lists.html">Lists and to-dos</a></li>
+</ul></details>
+<details open class="here"><summary>Add or insert</summary><ul>
+<li><a href="tables.html">Tables and Excel</a></li>
+<li><a href="pictures.html">Pictures, GIFs and emoji</a></li>
+<li><a href="links.html">Links between notes and to the web</a></li>
+<li><a href="code-and-more.html">Code, dividers and file paths</a></li>
+<li><a href="table-style.html">Style and sort a table</a></li>
+<li><a href="code-blocks.html" aria-current="page">Code blocks</a></li>
+</ul></details>
+<details><summary>Draw and sketch</summary><ul>
+<li><a href="draw-on-a-note.html">Draw on a note</a></li>
+<li><a href="drawing-board.html">The Drawing board</a></li>
+<li><a href="gifs.html">Edit a GIF</a></li>
+</ul></details>
+<details><summary>Share and back up</summary><ul>
+<li><a href="share.html">Share a note</a></li>
+<li><a href="backup.html">Back up and restore</a></li>
+</ul></details>
+<details><summary>Stay organised</summary><ul>
+<li><a href="tags-and-pins.html">Tags, colours and pins</a></li>
+<li><a href="search.html">Search your notes</a></li>
+<li><a href="reminders.html">Reminders</a></li>
+<li><a href="locked-notes.html">Locked notes</a></li>
+<li><a href="trash-and-history.html">Trash and history</a></li>
+<li><a href="settings.html">Settings</a></li>
+<li><a href="appearance.html">Dark mode and language</a></li>
+<li><a href="sounds-and-alerts.html">Sounds and desktop notes</a></li>
+</ul></details>
+<details><summary>Troubleshoot problems</summary><ul>
+<li><a href="install-warnings.html">Windows or antivirus warnings</a></li>
+<li><a href="onenote-problems.html">OneNote import problems</a></li>
+<li><a href="missing-notes.html">A note is missing</a></li>
+<li><a href="forgot-password.html">Forgot your password</a></li>
+<li><a href="report-a-problem.html">Report a problem or suggest an idea</a></li>
+</ul></details>
+    </details>
+  </aside>
+  <main>
+    <p class="crumb">Add or insert</p>
+    <h1>Code blocks</h1>
+    <ol>
+<li>Choose <strong>Insert &gt; Code</strong>.</li>
+</ol>
+<figure><video src="media/code-clip.mp4" poster="media/code-clip.jpg" controls muted loop playsinline class="clip" preload="none" aria-label="Writing a code block: the colours appear as you type"></video><figcaption>Writing a code block: the colours appear as you type</figcaption></figure>
+<ol>
+<li>Pick the language, then type or paste the code. The words of the language are coloured.</li>
+<li>Press <kbd>Ctrl+Enter</kbd> to put it in the note.</li>
+</ol>
+<p>Languages include C, C++, C#, Java, JavaScript, TypeScript, Python, Go, Rust, SQL, Lua, GDScript, PowerShell, Shell, HTML and CSS, and plain text.</p>
+    <div class="pager"><a href="table-style.html">← Style and sort a table</a><a class="next" href="draw-on-a-note.html">Draw on a note →</a></div>
+  </main>
+</div>
+<script>
+const narrow = matchMedia("(max-width: 800px)");
+const fold = () => document.querySelector(".drawer").open = !narrow.matches;
+fold();
+narrow.addEventListener("change", fold);
+if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  const seen = new IntersectionObserver(all => all.forEach(e => e.isIntersecting ? e.target.play().catch(() => {}) : e.target.pause()), { threshold: 0.4 });
+  document.querySelectorAll("video.clip").forEach(v => seen.observe(v));
+}
+</script>
+</body>
+</html>

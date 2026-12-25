@@ -137,6 +137,7 @@ enum {
     IDM_ABOUT = 1401,
     IDM_REPORT_PROBLEM,
     IDM_SUGGEST_IDEA,
+    IDM_LEARN_NOTED,
     IDM_INSERT_LINK = 1501,
     IDM_INSERT_PICTURE,
     IDM_INSERT_FILE,
@@ -1015,6 +1016,8 @@ static HMENU CreateMenuBar(BOOL is_note)
     AppendMenuW(view, MF_STRING, IDM_SHOW_ALL, L"&Show all notes");
     AppendMenuW(view, MF_STRING, IDM_HIDE_ALL, L"&Hide all notes");
 
+    AppendMenuW(help, MF_STRING, IDM_LEARN_NOTED, L"&Learn Noted");
+    AppendMenuW(help, MF_SEPARATOR, 0, NULL);
     AppendMenuW(help, MF_STRING, IDM_REPORT_PROBLEM, L"&Report a problem");
     AppendMenuW(help, MF_STRING, IDM_SUGGEST_IDEA, L"&Suggest an idea");
     AppendMenuW(help, MF_SEPARATOR, 0, NULL);
@@ -14978,6 +14981,14 @@ static void HandleCommand(HWND owner, UINT command)
     case IDM_COLOR_DARK:
         SetNoteColor(current, RGB(45, 47, 53));
         break;
+    case IDM_LEARN_NOTED:
+        /* The website is updated on its own, so what this shows can improve without a new Noted. */
+        if ((INT_PTR)ShellExecuteW(owner, L"open", L"https://apofisy.github.io/Noted/help/introducing-noted.html",
+                                   NULL, NULL, SW_SHOWNORMAL) <= 32) {
+            MessageBoxW(owner, L"Noted could not open your web browser. You can find the introduction at apofisy.github.io/Noted",
+                        APP_TITLE, MB_OK | MB_ICONINFORMATION);
+        }
+        break;
     case IDM_REPORT_PROBLEM:
         OfferProblemReport(owner, FALSE);
         break;
@@ -20118,6 +20129,9 @@ static BOOL HandleRibbonCommand(HWND window, UINT command)
         break;
     case NOTED_RIBBON_REPORT:
         HandleCommand(window, IDM_REPORT_PROBLEM);
+        break;
+    case NOTED_RIBBON_LEARN:
+        HandleCommand(window, IDM_LEARN_NOTED);
         break;
     case NOTED_RIBBON_SUGGEST:
         HandleCommand(window, IDM_SUGGEST_IDEA);

@@ -27,6 +27,19 @@ your organisation earns under about USD 1 million a year; above that, Stability 
 asks for an enterprise licence. If you reuse the sounds in something bigger, read:
 https://stability.ai/license
 
+## The website's video (docs\video)
+
+The pictures are recordings of Noted with made-up notes. None of the tools below is part of Noted.
+
+| What | Made with | Licence |
+|------|-----------|---------|
+| Narrator's voice | [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) | Apache License 2.0 |
+| Music | [ACE-Step 1.5](https://github.com/ace-step/ACE-Step-1.5) | MIT |
+| Video editing | [Remotion](https://www.remotion.dev) | Remotion License (free for individuals) |
+
+Kokoro was trained partly on recordings shared under Creative Commons Attribution:
+Koniwa `tnc` (CC BY 3.0) and SIWIS (CC BY 4.0).
+
 ## Warning
 
 The programs are not code-signed, so Windows SmartScreen or an antivirus may warn

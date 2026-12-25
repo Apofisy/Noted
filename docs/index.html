@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Noted: free sticky notes and notebook for Windows</title>
-<meta name="description" content="Noted is a free, open-source sticky notes and notebook app for Windows: lists, to-dos, headings, tables with Excel import and export, a drawing board for pictures, and import from OneNote. One small program, no account.">
+<meta name="description" content="Noted is a free, open-source sticky notes and notebook app for Windows: lists, to-dos, tables with Excel import and export, a drawing board, and import from OneNote. No account, no cloud.">
 <meta property="og:title" content="Noted: sticky notes and a notebook for Windows">
 <meta property="og:description" content="Free and open source. Lists, to-dos, tables with Excel import/export, a drawing board, and import from OneNote.">
 <meta property="og:image" content="https://apofisy.github.io/Noted/social-preview.png">
@@ -14,145 +14,314 @@
 <link rel="icon" type="image/png" href="favicon.png">
 <style>
   :root {
-    --blue: #1d5fbf; --blue-dark: #123f86; --ink: #1d2330; --muted: #5b6475;
-    --paper: #fff8c6; --line: #e3e7ef; --bg: #f6f8fc; --accent: #ffce54;
+    --teal: #1f8f80; --teal-dark: #0e544c; --mint: #e8f4f1; --note: #ffe77a; --cream: #fffae6;
+    --ink: #1b2430; --muted: #55616f; --line: #e2e8e8;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; color: var(--ink); background: #fff; line-height: 1.55; }
-  a { color: var(--blue); }
-  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
-  header.hero { background: linear-gradient(180deg, #1e68c4, var(--blue-dark)); color: #fff; padding: 56px 0 64px; }
-  .brand { display: flex; align-items: center; gap: 18px; }
-  .brand img { width: 84px; height: 84px; }
-  .brand h1 { font-size: 56px; margin: 0; letter-spacing: -1px; }
-  .tagline { font-size: 24px; font-weight: 300; margin: 18px 0 8px; max-width: 640px; }
-  .sub { color: #cfe0ff; margin: 0 0 28px; max-width: 640px; }
-  .buttons { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
-  .btn { display: inline-block; padding: 13px 22px; border-radius: 8px; font-weight: 600; text-decoration: none; font-size: 17px; }
-  .btn.primary { background: var(--accent); color: #2b2100; }
-  .btn.primary:hover { background: #ffd978; }
-  .btn.ghost { border: 1.5px solid rgba(255,255,255,.7); color: #fff; }
-  .btn.ghost:hover { background: rgba(255,255,255,.1); }
-  .small { font-size: 14px; color: #cfe0ff; margin-top: 14px; }
-  .small a { color: #fff; }
-  .demo { margin-top: -36px; }
-  .demo img { width: 100%; max-width: 760px; display: block; margin: 0 auto; border-radius: 10px; box-shadow: 0 12px 40px rgba(15, 40, 90, .25); border: 1px solid var(--line); background: #fff; }
-  .caption { text-align: center; color: var(--muted); font-size: 14px; margin: 10px 0 0; }
-  section { padding: 56px 0; }
-  section.alt { background: var(--bg); }
-  h2 { font-size: 30px; margin: 0 0 8px; }
-  .lead { color: var(--muted); margin: 0 0 32px; max-width: 720px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 18px; }
-  .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 20px; }
-  .card h3 { margin: 0 0 6px; font-size: 18px; }
-  .card p { margin: 0; color: var(--muted); font-size: 15px; }
-  .icon { font-size: 26px; margin-bottom: 8px; display: block; }
-  .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
-  .shots figure { margin: 0; }
-  .shots img { width: 100%; border-radius: 8px; border: 1px solid var(--line); box-shadow: 0 6px 20px rgba(15,40,90,.12); }
-  .shots figcaption { color: var(--muted); font-size: 14px; margin-top: 8px; }
-  .wide { grid-column: 1 / -1; }
-  .onenote { display: grid; grid-template-columns: 1.2fr 1fr; gap: 32px; align-items: center; }
-  .onenote ol { padding-left: 20px; margin: 0; }
-  .onenote li { margin-bottom: 8px; }
-  .note { background: var(--paper); border-radius: 8px; padding: 18px 20px; box-shadow: 0 6px 18px rgba(0,0,0,.08); transform: rotate(-1.2deg); }
-  .note strong { display: block; margin-bottom: 6px; }
-  details { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 14px 18px; margin-bottom: 10px; }
+  html { scroll-behavior: smooth; scroll-padding-top: 76px; }
+  body { margin: 0; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; color: var(--ink); background: #fff; line-height: 1.6; font-size: 17px; }
+  a { color: var(--teal-dark); }
+  img, video { max-width: 100%; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+  nav { position: sticky; top: 0; z-index: 5; background: rgba(255,255,255,.94); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+  nav .wrap { display: flex; align-items: center; gap: 26px; height: 64px; }
+  nav .logo { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 20px; text-decoration: none; color: var(--ink); margin-right: auto; }
+  nav .logo img { width: 34px; height: 34px; }
+  nav a.link { text-decoration: none; color: var(--muted); font-size: 15px; }
+  nav a.link:hover { color: var(--teal-dark); }
+
+  .btn { display: inline-block; padding: 14px 26px; border-radius: 999px; font-weight: 600; text-decoration: none; border: 2px solid var(--teal-dark); }
+  .btn.primary { background: var(--teal-dark); color: #fff; }
+  .btn.primary:hover { background: var(--teal); border-color: var(--teal); }
+  .btn.ghost { color: var(--teal-dark); }
+  .btn.ghost:hover { background: #fff; }
+  nav .btn { padding: 7px 18px; font-size: 15px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; }
+
+  header { background: linear-gradient(180deg, var(--cream), #fff); text-align: center; padding: 72px 0 24px; }
+  h1 { font-size: clamp(36px, 6vw, 64px); line-height: 1.1; letter-spacing: -1.5px; font-weight: 700; margin: 0 auto 20px; max-width: 880px; }
+  h1 mark { background: linear-gradient(transparent 62%, var(--note) 62%); color: inherit; }
+  .intro { font-size: 20px; color: var(--muted); max-width: 720px; margin: 0 auto 30px; }
+  .small { font-size: 14px; color: var(--muted); margin-top: 16px; }
+
+  .player { max-width: 920px; margin: 40px auto 0; }
+  .player video { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 16px; box-shadow: 0 18px 50px rgba(14,84,76,.22); background: var(--teal); }
+
+  section { padding: 76px 0; }
+  section.mint { background: var(--mint); }
+  h2 { font-size: clamp(28px, 4vw, 40px); line-height: 1.15; letter-spacing: -.8px; font-weight: 600; margin: 0 0 16px; }
+  .row { display: grid; grid-template-columns: 5fr 7fr; gap: 56px; align-items: center; }
+  .row.flip { grid-template-columns: 7fr 5fr; }
+  .row.flip > .words { order: 2; }
+  h1, h2 { text-wrap: balance; }
+  .words p { color: var(--muted); margin: 0 0 14px; }
+  .pic { margin: 0; }
+  .pic img { display: block; margin: 0 auto; border-radius: 12px; border: 1px solid var(--line); box-shadow: 0 14px 36px rgba(20,50,60,.14); background: #fff; }
+  .pic figcaption { text-align: center; font-size: 14px; color: var(--muted); margin-top: 12px; }
+  kbd { font: 600 14px Consolas, monospace; background: var(--note); border-radius: 5px; padding: 1px 7px; white-space: pre; }
+
+  .crop { aspect-ratio: 623 / 96; overflow: hidden; position: relative; border-radius: 12px; border: 1px solid var(--line); box-shadow: 0 14px 36px rgba(20,50,60,.14); }
+  .crop img { position: absolute; max-width: none; width: 205.8%; left: -97.75%; top: -554%; border: 0; box-shadow: none; border-radius: 0; }
+
+  .paths { list-style: none; padding: 0; margin: 0; display: grid; gap: 14px; }
+  .paths li { display: grid; grid-template-columns: 1fr 50px 1fr; align-items: center; text-align: center; font-size: 20px; }
+  .paths span { background: #fff; border-radius: 12px; padding: 18px; border: 1px solid var(--line); }
+  .paths b { background: var(--note); border-radius: 12px; padding: 19px; }
+  .paths i { font-style: normal; color: var(--teal); font-size: 28px; }
+
+  .center { text-align: center; }
+  .notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 24px; margin-top: 40px; }
+  .note { background: var(--note); border-radius: 4px; padding: 24px 22px; text-align: left; box-shadow: 0 10px 22px rgba(60,50,0,.14); transform: rotate(-1deg); }
+  .note:nth-child(even) { transform: rotate(1.1deg); background: #c9f0e8; }
+  .note h3 { margin: 0 0 6px; font-size: 19px; }
+  .note p { margin: 0; font-size: 15px; }
+
+  .faq { max-width: 780px; margin: 32px auto 0; }
+  details { border-bottom: 1px solid var(--line); padding: 16px 4px; }
   summary { cursor: pointer; font-weight: 600; }
   details p { color: var(--muted); margin: 10px 0 0; }
-  footer { background: #0f1b33; color: #aab6cc; padding: 32px 0; font-size: 14px; }
+
+  .get { background: var(--teal-dark); color: #fff; text-align: center; }
+  .get p { color: #cdeae5; margin: 0 0 28px; }
+  .get .btn.primary { background: var(--note); border-color: var(--note); color: var(--ink); }
+  .get .btn.ghost { border-color: #fff; color: #fff; }
+  .get .btn.ghost:hover { background: rgba(255,255,255,.12); }
+  .get a.plain { color: #fff; }
+
+  footer { background: #0c2b27; color: #a9c8c2; padding: 30px 0; font-size: 14px; }
   footer a { color: #fff; }
-  @media (max-width: 760px) {
-    .brand h1 { font-size: 42px; } .tagline { font-size: 20px; }
-    .shots, .onenote { grid-template-columns: 1fr; }
+
+  @media (max-width: 800px) {
+    .row, .row.flip { grid-template-columns: 1fr; gap: 30px; }
+    .row.flip > .words { order: 0; }
+    nav a.link { display: none; }
+    section { padding: 52px 0; }
   }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .note { transform: none !important; } }
+  .hows { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 30px; margin: 30px 0; }
+  .how { margin: 0; }
+  .how video, .how img { display: block; width: 100%; border-radius: 12px; box-shadow: 0 12px 34px rgba(14,84,76,.18); background: #fff; }
+  .how video { aspect-ratio: 16 / 10; object-fit: contain; }
+  .how h3 { margin: 14px 0 4px; }
+  .how p { margin: 0; }
+  .how.wide { max-width: 900px; margin: 10px auto 0; }
+  .usb { display: grid; grid-template-columns: 7fr 5fr; gap: 48px; align-items: center; }
+  .usb svg { width: 100%; max-width: 380px; margin: 0 auto; }
+  .usb li { margin: 8px 0; }
+  @media (max-width: 800px) { .usb { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
 
-<header class="hero">
+<nav>
   <div class="wrap">
-    <div class="brand">
-      <img src="logo.png" alt="">
-      <h1>Noted</h1>
-    </div>
-    <p class="tagline">Sticky notes on your desktop, and a notebook behind them.</p>
-    <p class="sub">Write lists, to-dos and tables, draw on pictures, and bring your OneNote notebooks with you. Free, open source, and one small program for Windows, with no account and no cloud.</p>
+    <a class="logo" href="#top"><img src="logo.png" alt="">Noted</a>
+    <a class="link" href="#notebook">Notebook</a>
+    <a class="link" href="#write">Write</a>
+    <a class="link" href="#draw">Draw</a>
+    <a class="link" href="#onenote">From OneNote</a>
+    <a class="link" href="#questions">Questions</a>
+    <a class="link" href="help/introducing-noted.html">Help</a>
+    <a class="btn primary" href="#download">Download</a>
+  </div>
+</nav>
+
+<header id="top">
+  <div class="wrap">
+    <h1>Quick notes on your desktop, <mark>a whole notebook</mark> behind them.</h1>
+    <p class="intro">Noted is a free note-taking app for Windows. Jot something down as a sticky note, or keep your plans, lists, tables and pictures in one notebook. Everything stays on your own PC.</p>
     <div class="buttons">
       <a class="btn primary" href="https://github.com/Apofisy/Noted/releases/latest/download/Noted-Setup.exe">Download for Windows</a>
-      <a class="btn ghost" href="https://github.com/Apofisy/Noted/releases/latest/download/Noted-Portable.exe">Portable version</a>
-      <a class="btn ghost" href="https://github.com/Apofisy/Noted">Source on GitHub</a>
+      <a class="btn ghost" href="#tour">Watch the tour</a>
     </div>
-    <p class="small">Windows 10 and 11, 64-bit. About 4 MB. <a href="https://github.com/Apofisy/Noted/releases/latest">Release notes and checksums</a></p>
+    <p class="small">Free and open source. Windows 10 and 11, 64-bit. No account.</p>
+    <div class="player" id="tour">
+      <video controls muted playsinline preload="metadata" poster="video/poster.jpg" aria-label="A tour of Noted in under two minutes, with narration and captions">
+        <source src="video/noted-tour.mp4" type="video/mp4">
+        Your browser cannot play this video. <a href="video/noted-tour.mp4">Download it</a> instead.
+      </video>
+    </div>
   </div>
 </header>
+<main>
 
-<div class="wrap demo">
-  <img src="screenshots/lists-demo.gif" alt="Typing in Noted: a heading, a numbered list with a lettered sub-list, and to-dos, each formatted as it is typed" width="674" height="355">
-  <p class="caption">Type "1. ", "a) " or "[] " and the list starts by itself, spacing included.</p>
-</div>
-
-<section>
+<section id="notebook">
   <div class="wrap">
-    <h2>What it does</h2>
-    <p class="lead">Everything a quick note needs, and enough structure for the notes that grow.</p>
-    <div class="grid">
-      <div class="card"><span class="icon">📌</span><h3>Sticky notes</h3><p>Notes that stay on your desktop, in any colour. Pin one on top, roll it up, or set a reminder on it.</p></div>
-      <div class="card"><span class="icon">📒</span><h3>A real notebook</h3><p>Branches, groups and pages, with sub-pages, tags, pinned notes, a Trash, and history to undo a bad day.</p></div>
-      <div class="card"><span class="icon">✅</span><h3>Lists and to-dos</h3><p>Bullets, 1. 2. 3., a. b. c., i. ii. iii., and checkboxes. They start as you type and line up neatly.</p></div>
-      <div class="card"><span class="icon">📊</span><h3>Tables and Excel</h3><p>Add, merge, split and colour cells, bring a sheet in from .xlsx or .csv, and save a table back as an Excel file.</p></div>
-      <div class="card"><span class="icon">🎨</span><h3>A drawing board</h3><p>A Paint-style board with layers, shapes, text and numbered steps. Double-click any picture in a note to mark it up.</p></div>
-      <div class="card"><span class="icon">🔎</span><h3>Find anything</h3><p>One search for every note's titles, text, tags and dates, plus find and replace inside a note.</p></div>
-      <div class="card"><span class="icon">🔒</span><h3>Private by design</h3><p>Your notes stay on your PC. Lock the private ones with a password. Noted sends nothing anywhere.</p></div>
-      <div class="card"><span class="icon">🖨️</span><h3>Print and share</h3><p>Print a note or save it as a PDF, export to text or RTF, or email it from your own mail app.</p></div>
+    <div class="center">
+      <h2>Start a notebook that stays yours</h2>
+      <p class="intro">One branch for work, another for the house, a page for the trip you are planning. Add groups and sub-pages when a subject grows, or don't: organising is there when you want it.</p>
     </div>
+    <figure class="pic"><img src="screenshots/main-window.png" width="1282" height="1002" style="max-width:900px;width:100%;height:auto" alt="The Noted notebook window: a list of pages beside a page with headings, lists, to-dos, a table and a picture"></figure>
   </div>
 </section>
 
-<section class="alt">
-  <div class="wrap">
-    <h2>See it</h2>
-    <p class="lead">These pictures were made with demo notes in the current version.</p>
-    <div class="shots">
-      <figure class="wide"><img src="screenshots/main-window.png" alt="The Noted notebook window, with a page holding headings, lists, to-dos, a table and a picture" loading="lazy"><figcaption>The notebook: pages on the left, the open page on the right.</figcaption></figure>
-      <figure><img src="screenshots/sticky-note.png" alt="A Noted page popped out as a sticky note on the desktop" loading="lazy"><figcaption>Any page can pop out as a sticky note.</figcaption></figure>
-      <figure><img src="screenshots/drawing-board.png" alt="The Noted Drawing board marking up a picture with a circle, an arrow and numbered steps" loading="lazy"><figcaption>The Drawing board, marking up a picture from a note.</figcaption></figure>
+<section class="mint" id="write">
+  <div class="wrap row">
+    <div class="words">
+      <h2>Lists that write themselves</h2>
+      <p>Type <kbd>1. </kbd> <kbd>a) </kbd> or <kbd>[] </kbd> and carry on. Numbers, letters, bullets and to-do boxes start by themselves and line up neatly.</p>
+      <p>Tick things off, make headings, and link one page to another by typing <kbd>[[</kbd>.</p>
     </div>
+    <figure class="pic"><img src="screenshots/lists-demo.gif" width="674" height="355" style="height:auto" alt="Typing in Noted: a heading, a numbered list with a lettered sub-list, and to-dos, each formatted as it is typed" loading="lazy"></figure>
   </div>
 </section>
 
 <section>
-  <div class="wrap onenote">
-    <div>
+  <div class="wrap row flip">
+    <div class="words">
+      <h2>Tables that talk to Excel</h2>
+      <p>Add, merge, split and colour cells right inside a note.</p>
+      <p>Already have the numbers? Bring a sheet in from <strong>.xlsx</strong> or <strong>.csv</strong>, or paste it, and save any table back as an Excel file.</p>
+    </div>
+    <div class="crop"><img src="screenshots/main-window.png" alt="A budget table inside a note, with a coloured header row and a merged total row" loading="lazy"></div>
+  </div>
+</section>
+
+<section class="mint" id="draw">
+  <div class="wrap row">
+    <div class="words">
+      <h2>Draw on anything</h2>
+      <p>Double-click a picture in a note and the Drawing board opens: arrows, circles, text, numbered steps and layers.</p>
+      <p>GIFs work too. Draw while they play, or change them frame by frame.</p>
+    </div>
+    <figure class="pic"><img src="screenshots/drawing-board.png" width="1456" height="655" style="height:auto" alt="The Noted Drawing board marking up a picture with a circle, an arrow and numbered steps" loading="lazy"></figure>
+  </div>
+</section>
+
+<section>
+  <div class="wrap row flip">
+    <div class="words">
+      <h2>Keep it in sight</h2>
+      <p>Pop any page out as a sticky note on your desktop. Keep it on top, roll it up, give it a colour, or set a reminder so it speaks up on time.</p>
+    </div>
+    <figure class="pic"><img src="screenshots/sticky-note.png" width="660" height="640" style="max-width:460px;width:100%;height:auto" alt="A page popped out of Noted as a yellow sticky note" loading="lazy"></figure>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <h2 class="center">See how it's done</h2>
+    <div class="hows">
+      <figure class="how">
+        <video src="help/media/lists-clip.mp4" poster="help/media/lists-clip.jpg" controls muted loop playsinline preload="none" aria-label="Lists and to-dos: Press Enter and the next number appears."></video>
+        <figcaption><h3>Lists and to-dos</h3><p>Press Enter and the next number appears. <a href="help/lists.html">How to do it</a></p></figcaption>
+      </figure>
+      <figure class="how">
+        <video src="help/media/table-clip.mp4" poster="help/media/table-clip.jpg" controls muted loop playsinline preload="none" aria-label="Tables: Pick a size, then fill it in."></video>
+        <figcaption><h3>Tables</h3><p>Pick a size, then fill it in. <a href="help/tables.html">How to do it</a></p></figcaption>
+      </figure>
+      <figure class="how">
+        <video src="help/media/code-clip.mp4" poster="help/media/code-clip.jpg" controls muted loop playsinline preload="none" aria-label="Code blocks: Colours appear as you type."></video>
+        <figcaption><h3>Code blocks</h3><p>Colours appear as you type. <a href="help/code-blocks.html">How to do it</a></p></figcaption>
+      </figure>
+      <figure class="how">
+        <video src="help/media/shapes-clip.mp4" poster="help/media/shapes-clip.jpg" controls muted loop playsinline preload="none" aria-label="Draw on a note: Boxes, arrows and numbered steps."></video>
+        <figcaption><h3>Draw on a note</h3><p>Boxes, arrows and numbered steps. <a href="help/draw-on-a-note.html">How to do it</a></p></figcaption>
+      </figure>
+      <figure class="how">
+        <video src="help/media/board-clip.mp4" poster="help/media/board-clip.jpg" controls muted loop playsinline preload="none" aria-label="The Drawing board: More room for a diagram."></video>
+        <figcaption><h3>The Drawing board</h3><p>More room for a diagram. <a href="help/drawing-board.html">How to do it</a></p></figcaption>
+      </figure>
+      <figure class="how">
+        <video src="help/media/search-clip.mp4" poster="help/media/search-clip.jpg" controls muted loop playsinline preload="none" aria-label="Search: One word, every page."></video>
+        <figcaption><h3>Search</h3><p>One word, every page. <a href="help/search.html">How to do it</a></p></figcaption>
+      </figure>
+    </div>
+    <figure class="how wide">
+      <img src="help/media/desktop.png" width="1200" height="558" style="height:auto" alt="Three sticky notes in pink, yellow and blue on the desktop" loading="lazy">
+      <figcaption><h3>Notes on your desktop</h3><p>Any page can be a sticky note, and pinned on top of other windows. <a href="help/sticky-notes.html">How to do it</a></p></figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="mint" id="onenote">
+  <div class="wrap row">
+    <div class="words">
       <h2>Coming from OneNote?</h2>
-      <p class="lead">Bring your notebooks with you in a few clicks. OneNote itself is not changed.</p>
-      <ol>
-        <li>Open the OneNote desktop app once, so your notebooks are synced.</li>
-        <li>In Noted, choose <strong>File → Import → From OneNote</strong>.</li>
-        <li>Pick one notebook or all of them, including Quick Notes.</li>
-      </ol>
+      <p>Bring your notebooks with you. OneNote itself is not changed.</p>
+      <p>Open the OneNote desktop app once so your notebooks are synced, then in Noted choose <strong>File → Import → From OneNote</strong> and pick what you want.</p>
+      <p>Text, lists, to-dos, tables, links and pictures come along. Handwriting and attached files stay in OneNote, and each page says where they were.</p>
     </div>
-    <div class="note">
-      <strong>What comes along</strong>
-      Notebooks become branches, sections become groups, and pages become notes (sub-pages included), with their dates. Text, headings, lists, to-dos, tables, links and pictures come too. Handwriting and attached files stay in OneNote, and each page says where they were.
+    <ul class="paths">
+      <li><span>Notebooks</span><i>→</i><b>Branches</b></li>
+      <li><span>Sections</span><i>→</i><b>Groups</b></li>
+      <li><span>Pages</span><i>→</i><b>Notes</b></li>
+    </ul>
+  </div>
+</section>
+
+<section class="mint" id="portable">
+  <div class="wrap usb">
+    <div>
+      <h2>Your notebook in your pocket</h2>
+      <p>Put <strong>Noted-Portable.exe</strong> on a USB stick and take it with you. There is nothing to install: open it on a Windows PC and your notebook is there.</p>
+      <ul>
+        <li><strong>It all travels together.</strong> Notes, settings and backups stay in one folder beside the program.</li>
+        <li><strong>It stays yours.</strong> Your notes are saved on the stick, not on the computer you borrow, and Noted uploads nothing.</li>
+        <li><strong>Lost the stick?</strong> Notes you locked with a password stay encrypted.</li>
+      </ul>
+      <p><a class="btn" href="https://github.com/Apofisy/Noted/releases/latest/download/Noted-Portable.exe">Get the portable version</a></p>
+      <p><small>Close Noted before you pull the stick out, and keep a second copy of it somewhere safe.</small></p>
+    </div>
+    <svg viewBox="0 0 360 300" role="img" aria-label="A USB stick with a sticky note on it">
+      <g transform="rotate(-18 180 150)">
+        <rect x="52" y="112" width="70" height="76" rx="6" fill="#b9c4c9"/>
+        <rect x="66" y="128" width="16" height="14" fill="#5d6b73"/><rect x="66" y="158" width="16" height="14" fill="#5d6b73"/>
+        <rect x="112" y="92" width="200" height="116" rx="26" fill="#1f8f80"/>
+        <circle cx="286" cy="150" r="10" fill="#0c4a43"/>
+        <g transform="rotate(9 195 150)">
+          <rect x="140" y="88" width="112" height="116" fill="#ffe77a"/>
+          <path d="M156 118h80M156 140h80M156 162h52" stroke="#14222b" stroke-width="6" stroke-linecap="round"/>
+        </g>
+      </g>
+    </svg>
+  </div>
+</section>
+
+<section>
+  <div class="wrap center">
+    <h2>Private, safe and light</h2>
+    <div class="notes">
+      <div class="note"><h3>On your PC only</h3><p>No account and no cloud. Noted uploads nothing by itself.</p></div>
+      <div class="note"><h3>Locked notes</h3><p>Put a password on the private ones. They are encrypted with AES-256.</p></div>
+      <div class="note"><h3>Hard to lose</h3><p>Automatic backups, version history and a Trash.</p></div>
+      <div class="note"><h3>Nine languages</h3><p>English, Deutsch, Español, Français, Italiano, Português, 简体中文, हिन्दी, Polski.</p></div>
     </div>
   </div>
 </section>
 
-<section class="alt">
+<section class="mint" id="questions">
   <div class="wrap">
-    <h2>Questions</h2>
-    <details><summary>Is it really free?</summary><p>Yes. Noted is open source under the GPL-3.0 licence. There are no ads, no account and no paid version.</p></details>
-    <details><summary>Windows warns me about the download. Is it safe?</summary><p>The program is not code-signed yet, so Windows SmartScreen may show "Windows protected your PC". Click "More info" and then "Run anyway". Each release lists SHA-256 checksums so you can check your download, and all of the source code is on GitHub. Code signing is on the <a href="https://github.com/Apofisy/Noted/blob/main/ROADMAP.md">roadmap</a>.</p></details>
-    <details><summary>Where are my notes kept?</summary><p>On your PC only. The installed version keeps them in your Windows profile. The portable version keeps them in a "Noted-Data" folder next to the program, so you can carry everything on a USB stick.</p></details>
-    <details><summary>Installer or portable?</summary><p>The installer adds Noted to the Start menu and can start it with Windows. The portable version is a single file that needs no installing. Both are the same program.</p></details>
-    <details><summary>Who makes it?</summary><p>Noted is made by Apofisy and built with AI: the code was written by Claude (Anthropic) and tested along the way. Ideas and bug reports are welcome on <a href="https://github.com/Apofisy/Noted/discussions">GitHub Discussions</a>.</p></details>
+    <h2 class="center">Questions</h2>
+    <div class="faq">
+      <details><summary>Is it really free?</summary><p>Yes. Noted is open source under the GPL-3.0 licence. There are no ads, no account and no paid version.</p></details>
+      <details><summary>Windows warns me about the download. Is it safe?</summary><p>The program is not code-signed yet, so Windows SmartScreen may show "Windows protected your PC". Click "More info" and then "Run anyway". Each release lists SHA-256 checksums so you can check your download, and all of the source code is on GitHub. Code signing is on the <a href="https://github.com/Apofisy/Noted/blob/main/ROADMAP.md">roadmap</a>.</p></details>
+      <details><summary>Where are my notes kept?</summary><p>On your PC. The installed version keeps them in your Windows profile. The portable version keeps them in a "Noted-Data" folder next to the program, so you can carry everything on a USB stick.</p></details>
+      <details><summary>Installer or portable?</summary><p>The installer adds Noted to the Start menu and can start it with Windows. The portable version is a single file that needs no installing. Both are the same program.</p></details>
+      <details><summary>Something went wrong. How do I report it?</summary><p>In Noted, open <strong>Help → Report a problem</strong>. If Noted closed unexpectedly, it offers this at the next start. Either way you read the report first, and nothing is sent unless you press Submit on GitHub, which needs a free GitHub account. Ideas are welcome under <strong>Help → Suggest an idea</strong>.</p></details>
+      <details><summary>Who makes it?</summary><p>Noted is made by Apofisy and built with AI: the code was written by Claude (Anthropic) and tested along the way.</p></details>
+    </div>
   </div>
 </section>
 
+<section class="get" id="download">
+  <div class="wrap">
+    <h2>Get Noted</h2>
+    <p>One small program, about 5 MB. Windows 10 and 11, 64-bit.</p>
+    <div class="buttons">
+      <a class="btn primary" href="https://github.com/Apofisy/Noted/releases/latest/download/Noted-Setup.exe">Download the installer</a>
+      <a class="btn ghost" href="https://github.com/Apofisy/Noted/releases/latest/download/Noted-Portable.exe">Portable version</a>
+    </div>
+    <p style="margin:22px 0 0"><a class="plain" href="https://github.com/Apofisy/Noted/releases/latest">Release notes and checksums</a></p>
+  </div>
+</section>
+
+</main>
 <footer>
   <div class="wrap">
     Noted is free software under the <a href="https://github.com/Apofisy/Noted/blob/main/LICENSE">GPL-3.0</a>.
+    <a href="help/introducing-noted.html">Help</a> ·
     <a href="https://github.com/Apofisy/Noted">Source</a> ·
     <a href="https://github.com/Apofisy/Noted/releases">Releases</a> ·
     <a href="https://github.com/Apofisy/Noted/blob/main/ROADMAP.md">Roadmap</a> ·
@@ -160,5 +329,12 @@
   </div>
 </footer>
 
+<script>
+// the clips play by themselves while on screen, unless the visitor asked for less motion
+if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  const seen = new IntersectionObserver(all => all.forEach(e => e.isIntersecting ? e.target.play().catch(() => {}) : e.target.pause()), { threshold: 0.4 });
+  document.querySelectorAll(".how video").forEach(v => seen.observe(v));
+}
+</script>
 </body>
 </html>

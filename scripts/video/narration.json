@@ -1,0 +1,21 @@
+{
+  "voice": "af_heart",
+  "speed": 1.0,
+  "scenes": [
+    { "id": "intro",     "title": "Noted", "sub": "Sticky notes and a notebook for Windows", "say": "This is Noted. Sticky notes for the quick things, and a whole notebook for everything you want to keep." },
+    { "id": "overview",  "title": "Everything has a place", "sub": "Branches, groups, pages and tags", "say": "Your notebook is arranged the way you think. Branches, groups and pages, with everything one click away." },
+    { "id": "lists",     "title": "Lists that write themselves", "sub": "Press Enter and the next number appears", "say": "Start a line with one and a full stop, and press Enter. The next number appears by itself. Tab makes a sub-item, and two square brackets make a to-do." },
+    { "id": "table",     "title": "Tables, right in your note", "sub": "Excel and CSV, in and out", "say": "Need a table? Pick a size and fill it in. You can merge, colour and sort cells, bring a sheet in from Excel, and save it back again." },
+    { "id": "code",      "title": "Code, in colour", "sub": "Many languages", "say": "Keeping snippets? Code blocks colour your code, in many programming languages." },
+    { "id": "shapes",    "title": "Point things out", "sub": "Shapes and numbered steps on the note", "say": "Draw straight on the page. Boxes, arrows and numbered steps make any explanation clear." },
+    { "id": "board",     "title": "A drawing board built in", "sub": "Layers, shapes, text and more", "say": "When you need more room, open the drawing board. Sketch a diagram, or mark up a screenshot, then drop it into your note." },
+    { "id": "search",    "title": "Find anything", "sub": "Titles, text, tags and dates", "say": "Looking for something? One search finds it, across every note you have." },
+    { "id": "sticky",    "title": "Keep it in sight", "sub": "Any page can be a sticky note", "say": "Pop any page onto your desktop as a sticky note, so it is always at hand." },
+    { "id": "pinned",    "title": "Pinned to your desktop", "sub": "On top of your other windows", "say": "Then pin it. A pinned note stays on top of your other windows, right where you need it, while you get on with your work." },
+    { "id": "reminder",  "title": "Never forget", "sub": "Once, daily, weekly, monthly or yearly", "say": "Set a reminder, once or on repeat, and Noted will speak up when it's time." },
+    { "id": "dark",      "title": "Day or night", "sub": "Light and dark, nine languages", "say": "Work in light or dark, in nine languages." },
+    { "id": "onenote",   "title": "Coming from OneNote?", "sub": "Your notebooks come with you", "say": "Coming from OneNote? Import your notebooks, sections and pages in a few clicks. OneNote itself is left as it was." },
+    { "id": "private",   "title": "Your notes stay yours", "sub": "No account. No cloud. Locked notes use AES-256.", "say": "And they stay yours. No account and no cloud. Lock the private ones with a password, and let Noted back everything up every day." },
+    { "id": "end",       "title": "Free and open source", "sub": "github.com/Apofisy/Noted", "say": "Noted. Free, open source, and made for Windows. Download it today." }
+  ]
+}

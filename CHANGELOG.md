@@ -18,6 +18,7 @@ First public release.
 - **Print** a note or save it as a PDF; find and replace inside a note.
 - **Nine languages:** English, German, Spanish, French, Italian, Portuguese, Chinese (Simplified), Hindi and Polish. The installer and uninstaller speak them too. The Polish translation is a first draft.
 - **Installer and portable editions.**
+- **Learn Noted:** a button on the Help tab opens the introduction on the website.
 
 ### 🔐 Safe
 - **Locked notes:** password protected, encrypted with AES-256, with a recovery code, also inside backups.
