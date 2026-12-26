@@ -18,7 +18,7 @@ dwm = ctypes.windll.dwmapi
 user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-DEMO = ROOT.parent / "Noted-tools" / "demo"
+DEMO = ROOT.parent / "Noted-extras" / "Noted-tools" / "demo"
 ENUM = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
 user32.SendMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
 user32.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]

@@ -424,7 +424,7 @@ static void TestProblemReport(void)
     CHECK(wcsstr(text, L"Installed") != NULL && wcsstr(text, L"Windows") != NULL);
     CHECK(CrashReportBugUrl(url, _countof(url), TRUE));
     CHECK(wcsstr(url, L"https://github.com/Apofisy/Noted/issues/new?template=bug_report.yml") == url);
-    CHECK(wcsstr(url, L"&version=1.0.0") != NULL && wcsstr(url, L"&extra=") == NULL); /* nothing saved yet */
+    CHECK(wcsstr(url, L"&version=1.1.0") != NULL && wcsstr(url, L"&extra=") == NULL); /* nothing saved yet */
 
     CrashReportWrite(0xC0000005, (const void *)CrashReportWrite);
     CHECK(CrashReportPending());
@@ -450,6 +450,8 @@ int RunPixelTests(int *checks);
 int RunTableTests(int *checks);
 /* tests_onenote.c: OneNote pages and notebooks brought in as notes */
 int RunOneNoteTests(int *checks);
+/* tests_update.c: versions, update.txt and signatures */
+int RunUpdateTests(int *checks);
 
 int wmain(void)
 {
@@ -477,6 +479,12 @@ int wmain(void)
         int onenote_failed = RunOneNoteTests(&onenote_checks);
         g_checks += onenote_checks;
         g_failed += onenote_failed;
+    }
+    {
+        int update_checks = 0;
+        int update_failed = RunUpdateTests(&update_checks);
+        g_checks += update_checks;
+        g_failed += update_failed;
     }
     printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

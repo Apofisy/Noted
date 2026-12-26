@@ -1,13 +1,13 @@
 """Builds the tour video from the recordings, the voice and the music.
 
-It goes to ../Noted-tools/preview/video, to be looked at first. Add --publish to put it in docs/video.
+It goes to ../Noted-extras/Noted-tools/preview/video, to be looked at first. Add --publish to put it in docs/video.
 
     python scripts/video/build.py                 the whole video
     python scripts/video/build.py --still 400     one frame of it, to check the look
     python scripts/video/build.py --music calm    use the other music track
 
 Before the first build: record.py then record_pins.py (pictures), voice.py (narration), music.py (music).
-The video engine lives in ../Noted-tools/video (Remotion).
+The video engine lives in ../Noted-extras/Noted-tools/video (Remotion).
 """
 import pathlib
 import shutil
@@ -16,7 +16,7 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-STUDIO = ROOT.parent / "Noted-tools" / "video"
+STUDIO = ROOT.parent / "Noted-extras" / "Noted-tools" / "video"
 PUBLIC = STUDIO / "public"
 
 
@@ -52,7 +52,7 @@ def main():
     if "--finish" not in sys.argv:  # --finish: only redo the last step, from the last render
         subprocess.run([npx, "remotion", "render", "src/Tour.jsx", "Tour", "out/tour.mp4", "--crf=21"],
                        cwd=STUDIO, env=env, check=True)
-    out = (ROOT / "docs" if "--publish" in sys.argv else ROOT.parent / "Noted-tools" / "preview") / "video"
+    out = (ROOT / "docs" if "--publish" in sys.argv else ROOT.parent / "Noted-extras" / "Noted-tools" / "preview") / "video"
     out.mkdir(parents=True, exist_ok=True)
     # loudness evened out to the usual level for web video
     subprocess.run([ffmpeg(), "-y", "-loglevel", "error", "-i", str(STUDIO / "out" / "tour.mp4"), "-c:v", "copy",

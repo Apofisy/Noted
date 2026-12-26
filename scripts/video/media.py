@@ -1,6 +1,6 @@
 """Turns the recordings into the pictures and short silent clips of the help pages.
 
-    python scripts/video/media.py            into ../Noted-tools/preview, to be looked at first
+    python scripts/video/media.py            into ../Noted-extras/Noted-tools/preview, to be looked at first
     python scripts/video/media.py --publish  into docs, the real site
 
 Before it: record.py, record_pins.py, record_more.py and record_help.py. After it: scripts/make-help.py.
@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw, ImageFont
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from build import PUBLIC, ROOT, ffmpeg  # noqa: E402
 
-DOCS = ROOT / "docs" if "--publish" in sys.argv else ROOT.parent / "Noted-tools" / "preview"
+DOCS = ROOT / "docs" if "--publish" in sys.argv else ROOT.parent / "Noted-extras" / "Noted-tools" / "preview"
 OUT = DOCS / "help" / "media"
 TEAL = (31, 143, 128)
 

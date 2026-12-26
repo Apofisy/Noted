@@ -48,6 +48,7 @@
 #include "code_dialog.h"
 #include "shapes.h"
 #include "crash_report.h"
+#include "update_ui.h"
 #include "i18n.h"
 
 #define APP_CLASS L"NotedManagerWindow"
@@ -7468,8 +7469,9 @@ static void LayoutManager(HWND window, int width, int height)
     MoveWindow(GetDlgItem(window, ID_MANAGER_SEARCH), margin, search_top,
                width - 2 * margin, 30, TRUE);
     if (g_main_menu) MoveWindow(g_main_menu, 0, 0, width, ribbon_height, TRUE);
+    int update_width = UpdateUiLayout(width - margin, height - 30, 20);
     MoveWindow(GetDlgItem(window, ID_MANAGER_STATUS), margin, height - 30,
-               width - 2 * margin, 20, TRUE);
+               width - 2 * margin - update_width, 20, TRUE);
 
     {
         /* The notebook list is a plain list of pages; the table view keeps its
@@ -12617,6 +12619,8 @@ typedef struct {
     HWND alarm_check;
     HWND look_page[8];
     int look_count;
+    HWND update_page[UPDATE_PAGE_CONTROLS];
+    int update_count;
     HWND language;
     HWND theme;
     BOOL reopen;  /* the theme changed: the window is made again in the new colours */
@@ -12652,6 +12656,7 @@ static LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wparam, L
         SendMessageW(categories, LB_ADDSTRING, 0, (LPARAM)Tr(L"\U0001F50A  Audio"));
         SendMessageW(categories, LB_ADDSTRING, 0, (LPARAM)Tr(L"\U0001F4CC  Pinned notes"));
         SendMessageW(categories, LB_ADDSTRING, 0, (LPARAM)Tr(L"\U0001F5D2  Desktop notes"));
+        SendMessageW(categories, LB_ADDSTRING, 0, (LPARAM)Tr(L"\U0001F504  Updates"));
         SendMessageW(categories, LB_SETCURSEL, 0, 0);
         HWND title = CreateWindowExW(0, L"STATIC", L"Audio",
                                      WS_CHILD | WS_VISIBLE, 182, 14, 400, 26, window,
@@ -12817,6 +12822,7 @@ static LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wparam, L
                 dialog->look_page[dialog->look_count++] = all[i];
             }
         }
+        dialog->update_count = UpdateUiCreatePage(window, g_instance, g_font_title, g_font_ui, dialog->update_page);
         SettingsEnableRows(dialog);
         DarkDialogControls(window);
         for (int i = 0; i < dialog->audio_count; ++i) ShowWindow(dialog->audio_page[i], SW_HIDE);
@@ -12858,6 +12864,9 @@ static LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wparam, L
             int page = (int)SendMessageW((HWND)lparam, LB_GETCURSEL, 0, 0);
             for (int i = 0; i < dialog->look_count; ++i) {
                 ShowWindow(dialog->look_page[i], page == 0 ? SW_SHOW : SW_HIDE);
+            }
+            for (int i = 0; i < dialog->update_count; ++i) {
+                ShowWindow(dialog->update_page[i], page == 4 ? SW_SHOW : SW_HIDE);
             }
             for (int i = 0; i < dialog->audio_count; ++i) {
                 ShowWindow(dialog->audio_page[i], page == 1 ? SW_SHOW : SW_HIDE);
@@ -12909,6 +12918,8 @@ static LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wparam, L
             if (GetSettingsPath(path, MAX_PATH)) {
                 WritePrivateProfileStringW(L"Noted", L"AlarmShake", g_alarm_shake ? L"1" : L"0", path);
             }
+        } else if (id == ID_UPDATE_MODE || id == ID_UPDATE_NOW) {
+            UpdateUiSettingsCommand(id, HIWORD(wparam));
         } else if (id == ID_SET_CLOSE) {
             DestroyWindow(window);
         }
@@ -14745,6 +14756,7 @@ static void HandleCommand(HWND owner, UINT command)
         SaveAllNotes(owner, TRUE);
         break;
     case IDM_EXIT:
+        if (!g_restart_wanted) UpdateUiUserExit();
         if (g_manager) SendMessageW(g_manager, WM_NOTED_EXIT, 0, 0);
         break;
     /* The accelerator table sends the clipboard and undo shortcuts here for
@@ -15000,7 +15012,7 @@ static void HandleCommand(HWND owner, UINT command)
         break;
     case IDM_ABOUT:
         MessageBoxW(owner,
-                    L"Noted 1.0.0\nA desktop sticky-notes and notebook app written in C.\n"
+                    L"Noted " NOTED_VERSION_TEXT L"\nA desktop sticky-notes and notebook app written in C.\n"
                     L"Made by - Apofisy -\n"
                     L"Built with AI: the code was written by Claude (Anthropic).\n\n"
                     L"Global hotkeys (when enabled in Tools):\n"
@@ -20201,6 +20213,7 @@ static LRESULT CALLBACK ManagerWindowProc(HWND window, UINT message,
         }
         if (!CreateNotebookControls(window)) return -1;
         CreateBacklinkControls(window);
+        UpdateUiStart(window, g_instance, g_font_ui);
         SendMessageW(g_search_edit, EM_LIMITTEXT, 255, 0);
         SetWindowSubclass(g_search_edit, SearchBoxProc, 4, 0);
         SendMessageW(g_search_edit, 0x1501 /* EM_SETCUEBANNER */, FALSE,
@@ -20282,6 +20295,10 @@ static LRESULT CALLBACK ManagerWindowProc(HWND window, UINT message,
         }
         if (LOWORD(wparam) == ID_ADD_PAGE) {
             CreateNoteInManager();
+            return 0;
+        }
+        if (LOWORD(wparam) == ID_UPDATE_LINE) {
+            if (HIWORD(wparam) == STN_CLICKED) UpdateUiClicked();
             return 0;
         }
         /* The icon of a colour button: apply the last colour, no menu. */
@@ -20584,6 +20601,8 @@ static LRESULT CALLBACK ManagerWindowProc(HWND window, UINT message,
             KeepNotesUp(IsIconic(window));
         } else if (wparam == ID_ALARM_TIMER) {
             CheckAlarms();
+        } else if (wparam == ID_UPDATE_TIMER) {
+            UpdateUiTimer();
         } else if (wparam == ID_STATUS_TIMER) {
             KillTimer(window, ID_STATUS_TIMER);
             RefreshNoteList();
@@ -20607,6 +20626,9 @@ static LRESULT CALLBACK ManagerWindowProc(HWND window, UINT message,
                 LoadNoteIntoPane(g_pane_note, TRUE);
             }
         }
+        return 0;
+    case WM_NOTED_UPDATE:
+        UpdateUiMessage(lparam);
         return 0;
     case WM_HOTKEY:
         if (wparam == ID_HOTKEY_NEW) {
@@ -20673,7 +20695,7 @@ static LRESULT CALLBACK ManagerWindowProc(HWND window, UINT message,
         if (g_dark_brush) {
             Palette palette = CurrentPalette();
             if ((HWND)lparam == g_pane_reminder || (HWND)lparam == g_backlinks ||
-                (HWND)lparam == g_backlink_label) {
+                (HWND)lparam == g_backlink_label || (HWND)lparam == UpdateUiLine()) {
                 SetTextColor((HDC)wparam, palette.accent);
                 SetBkColor((HDC)wparam, palette.window);
                 return (LRESULT)g_dark_brush;
@@ -20738,6 +20760,7 @@ static LRESULT CALLBACK ManagerWindowProc(HWND window, UINT message,
         }
         return 0;
     case WM_DESTROY:
+        UpdateUiStop();
         PostQuitMessage(0);
         return 0;
     }
@@ -21178,6 +21201,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous,
         I18nInit(GetSettingsPath(settings, MAX_PATH) ? settings : NULL);
     }
     if (!BecomeTheOnlyCopy(command_line && wcsstr(command_line, L"--background"))) return 0;
+    {
+        /* Automatic updates: one downloaded earlier goes in before anything is opened. */
+        WCHAR folder[MAX_PATH];
+        if (NotedDataRoot(folder, _countof(folder)) &&
+            UpdateUiInstallAtStart(folder, command_line && wcsstr(command_line, L"--background"))) return 0;
+    }
     g_rich_edit_module = LoadLibraryW(L"Msftedit.dll");
     if (!g_rich_edit_module) {
         MessageBoxW(NULL, L"Noted could not load the Windows rich-text editor.",
@@ -21334,5 +21363,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous,
     GdiplusShutdown(g_gdiplus_token);
     FreeLibrary(g_rich_edit_module);
     if (g_restart_wanted) StartAgain();
+    else UpdateUiOnQuit();
     return (int)message.wParam;
 }

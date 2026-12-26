@@ -1,6 +1,6 @@
 """Composes the background music with ACE-Step 1.5 (MIT), on this PC's graphics card.
 
-    cd ../Noted-tools/music && uv run python ../../Noted/scripts/video/music.py
+    cd ../Noted-extras/Noted-tools/music && uv run python ../../../Noted-test/scripts/video/music.py
 """
 import pathlib
 import shutil
@@ -11,8 +11,8 @@ import truststore
 truststore.inject_into_ssl()  # trust what Windows trusts (some antivirus programs inspect HTTPS)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-MUSIC = ROOT.parent / "Noted-tools" / "music"
-OUT = ROOT.parent / "Noted-tools" / "video" / "public" / "music"
+MUSIC = ROOT.parent / "Noted-extras" / "Noted-tools" / "music"
+OUT = ROOT.parent / "Noted-extras" / "Noted-tools" / "video" / "public" / "music"
 sys.path.insert(0, str(MUSIC))
 
 from acestep.handler import AceStepHandler

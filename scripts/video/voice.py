@@ -1,6 +1,6 @@
 """Speaks narration.json with Kokoro (Apache 2.0), one sound file per scene.
 
-    ../Noted-tools/voice/Scripts/python scripts/video/voice.py
+    ../Noted-extras/Noted-tools/voice/Scripts/python scripts/video/voice.py
 """
 import json
 import pathlib
@@ -14,7 +14,7 @@ import soundfile
 from kokoro import KPipeline
 
 HERE = pathlib.Path(__file__).resolve().parent
-PUBLIC = HERE.parents[2] / "Noted-tools" / "video" / "public"
+PUBLIC = HERE.parents[2] / "Noted-extras" / "Noted-tools" / "video" / "public"
 
 script = json.loads((HERE / "narration.json").read_text(encoding="utf-8"))
 (PUBLIC / "voice").mkdir(parents=True, exist_ok=True)

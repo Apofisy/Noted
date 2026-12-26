@@ -2,7 +2,7 @@
 
     python scripts/video/record_more.py
 
-Pictures go to ../Noted-tools/video/public/more/<name>.png.
+Pictures go to ../Noted-extras/Noted-tools/video/public/more/<name>.png.
 """
 import ctypes
 import time
@@ -10,7 +10,7 @@ import time
 import notedwin as n
 import record as r
 
-OUT = n.ROOT.parent / "Noted-tools" / "video" / "public" / "more"
+OUT = n.ROOT.parent / "Noted-extras" / "Noted-tools" / "video" / "public" / "more"
 TABS = {"file": 120, "home": 170, "format": 235, "insert": 300, "draw": 355, "organize": 420,
         "remind": 496, "review": 560, "view": 620, "help": 678}
 DIALOGS = ("SETTINGS", "NEW_GROUP", "TAGS", "LOCK", "HISTORY", "NOTE_LINK", "FIND", "STYLES", "TEXT_COLOR",

@@ -1,6 +1,15 @@
 # What's new in Noted
 
-[1.0.0](#100--25-december-2026)
+[1.1.0](#110--26-december-2026) · [1.0.0](#100--25-december-2026)
+
+---
+
+## 1.1.0 · 26 December 2026
+
+### ✨ Features
+- **Updates:** Noted can look for a new version once a day. Choose **Automatic**, **Tell me** or **Off** in **Settings → Updates**; it asks the first time and contacts nothing before you answer.
+- **Signed releases:** Noted only installs an update signed with the project's release key.
+- Version 1.0.0 cannot update itself: install this one by hand once.
 
 ---
 

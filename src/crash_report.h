@@ -12,7 +12,7 @@
  * in. It goes to GitHub only when they press Submit there. */
 #include <windows.h>
 
-#define NOTED_VERSION_TEXT L"1.0.0"
+#define NOTED_VERSION_TEXT L"1.1.0"
 #define NOTED_ISSUES_URL L"https://github.com/Apofisy/Noted/issues/new"
 
 /* Call first thing: remembers the data folder and catches errors from now on. */

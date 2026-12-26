@@ -14,6 +14,7 @@ Things worth reporting this way:
 - a note, picture or imported file that makes Noted run something it should not
 - the installer or uninstaller touching files that are not Noted's
 - anything that sends your notes off your PC without you asking
+- a way to make Noted install an update that was not signed with the release key
 
 ## What to include
 
@@ -28,6 +29,10 @@ Never send your own notes, passwords or recovery codes. Make up test ones.
 I will answer as soon as I can, tell you what I find, and say when a fix is released. If you like, I will thank you by name in the release notes.
 
 Fixes go into the newest release, so please check that you have it.
+
+## How updates are protected
+
+Noted can look for new versions on GitHub, if you choose that. It installs a downloaded installer only when it carries a valid signature from the project's release key, whose private half is not in this repository, and only when it is newer than the version you have.
 
 ## Ordinary bugs
 

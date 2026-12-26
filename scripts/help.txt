@@ -228,7 +228,21 @@ Closing or hiding a sticky note does not delete it. It stays in the notebook.
 > Lock private notes with a password, so they stay encrypted if the stick is lost. Keep a second copy of the stick's folder: a lost stick takes its backups with it. On a borrowed PC, leave **Start with Windows** off.
 
 ## Update
-Run the newer **Noted-Setup.exe** over the old one. It asks to close Noted if it is open. Your notes stay.
+From version 1.1.0, Noted can look for new versions once a day. It asks you the first time, and you can change your answer in **Settings > Updates**.
+
+![The question Noted asks once](update-question)
+
+- **Automatic:** downloads a new version and installs it when you exit Noted. A line at the bottom of the window also lets you restart into it straight away.
+- **Tell me:** shows that line, and installs only when you click **Install**.
+- **Off:** never checks.
+
+Without an internet connection Noted says nothing and tries again later. Checking contacts GitHub, and none of your notes are sent. A portable copy never replaces itself: it can only tell you, and opens the download page.
+
+![Settings > Updates, with a Check now button](update-settings)
+
+If you have version 1.0.0, it cannot update itself: install the newer version by hand once.
+
+You can always update by hand: run the newer **Noted-Setup.exe** over the old one. It asks to close Noted if it is open. Your notes stay.
 
 ## Remove
 Uninstall Noted from Windows **Settings > Apps**. Your notes stay in your own folder unless you tick **Also delete my notes, backups and settings**.

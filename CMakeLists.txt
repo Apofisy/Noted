@@ -8,7 +8,7 @@ endif()
 # The .cpp files are C++ only because the Direct2D, GDI+ and spell-checking
 # headers have no C API.
 set(NOTED_SOURCES
-    src/main.c src/crash_report.c src/excel_paste.c src/tables.c src/onenote.c src/links.c src/notes_file.c src/main_menu.c src/note_lock.c src/reminder_picker.c src/emoji_picker.c src/code_dialog.c src/shapes.c src/i18n.c
+    src/main.c src/crash_report.c src/update.c src/update_ui.c src/update_ask.c src/excel_paste.c src/tables.c src/onenote.c src/links.c src/notes_file.c src/main_menu.c src/note_lock.c src/reminder_picker.c src/emoji_picker.c src/code_dialog.c src/shapes.c src/i18n.c
     src/ribbon_draw.cpp src/sketch.cpp src/picture_editor.cpp src/spell_review.cpp
     src/noted.rc)
 
@@ -42,6 +42,31 @@ endforeach()
 target_compile_definitions(NotedPortable PRIVATE NOTED_PORTABLE)
 set_target_properties(NotedPortable PROPERTIES OUTPUT_NAME "Noted-Portable")
 
+# NotedSign.exe: makes the release key and signs a release with it (not shipped).
+add_executable(NotedSign tools/noted_sign.c src/update.c)
+target_compile_definitions(NotedSign PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_features(NotedSign PRIVATE c_std_11)
+set_property(TARGET NotedSign PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+target_include_directories(NotedSign PRIVATE src)
+target_link_libraries(NotedSign PRIVATE winhttp bcrypt)
+if(MSVC)
+    target_compile_options(NotedSign PRIVATE /W4 /utf-8)
+elseif(MINGW)
+    target_link_options(NotedSign PRIVATE -municode)
+endif()
+
+# For trying a whole update on this PC: releases are read from another address and
+# signed with a test key. Never publish a build made with these.
+set(NOTED_TEST_UPDATE_URL "" CACHE STRING "Test builds only: where to look for releases")
+set(NOTED_TEST_UPDATE_KEY "" CACHE FILEPATH "Test builds only: header with the test public key")
+if(NOTED_TEST_UPDATE_URL)
+    foreach(target Noted NotedPortable)
+        target_compile_definitions(${target} PRIVATE NOTED_UPDATE_TEST
+            "NOTED_UPDATE_BASE=L\"${NOTED_TEST_UPDATE_URL}\""
+            "NOTED_UPDATE_KEY_FILE=\"${NOTED_TEST_UPDATE_KEY}\"")
+    endforeach()
+endif()
+
 # The installer: Noted.exe is copied next to the build and packed into it.
 add_executable(NotedSetup WIN32 src/setup.c src/i18n.c src/setup.rc)
 target_compile_definitions(NotedSetup PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
@@ -64,7 +89,7 @@ endif()
 # Automated tests (no window needed): build the NotedTests target, then
 #   ctest --test-dir build -C Release
 enable_testing()
-add_executable(NotedTests tests/tests.c tests/tests_tables.c tests/tests_onenote.c tests/tests_pixels.cpp src/crash_report.c src/tables.c src/excel_paste.c src/onenote.c src/links.c src/notes_file.c src/note_lock.c src/shapes.c src/picture_editor.cpp src/i18n.c)
+add_executable(NotedTests tests/tests.c tests/tests_tables.c tests/tests_onenote.c tests/tests_pixels.cpp tests/tests_update.c src/update.c src/crash_report.c src/tables.c src/excel_paste.c src/onenote.c src/links.c src/notes_file.c src/note_lock.c src/shapes.c src/picture_editor.cpp src/i18n.c)
 target_compile_definitions(NotedTests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 target_compile_features(NotedTests PRIVATE c_std_11)
 set_property(TARGET NotedTests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

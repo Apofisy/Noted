@@ -50,3 +50,9 @@ The tests cover the password lock, the notes file, shapes, pixel tools and link 
 ## Signing
 
 `scripts\sign.ps1` signs everything in `dist\` if you have a code-signing certificate (or `-SelfSigned` for a local test one).
+
+## Releasing an update
+
+Noted only installs an update signed with the release key. Make the key once with `NotedSign keygen <key file> src\update_key.h` and keep the key file outside the project. For each release, run
+`NotedSign sign <key file> dist\Noted-Setup.exe <version> update.txt`, then publish it under the tag `v<version>` with
+`Noted-Setup.exe`, `Noted-Portable.exe` and `update.txt` attached.

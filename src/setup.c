@@ -2,6 +2,8 @@
  * needed), and uninstalls it again. It carries Noted.exe inside itself.
  *
  *   Noted-Setup.exe              install
+ *   Noted-Setup.exe /update      replace an installed Noted without a window (Noted's own
+ *                                updates); /relaunch opens it again, /background in the tray
  *   Uninstall.exe  /uninstall    (the same program, copied to the install folder)
  *
  * Uninstalling: the copy in the install folder copies itself to the temp folder and starts that
@@ -23,7 +25,7 @@
 #endif
 
 #define APP_NAME L"Noted"
-#define APP_VERSION L"1.0.0"
+#define APP_VERSION L"1.1.0"
 #define APP_AUTHOR L"Apofisy"
 #define UNINSTALL_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Noted"
 #define RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
@@ -312,6 +314,60 @@ static BOOL DoInstall(void)
     if (SettingsPath(settings, _countof(settings), TRUE)) I18nSaveLanguage(settings, I18nLanguage());
     Progress(L"Done", 100);
     return TRUE;
+}
+
+/* ---- Updating, without a window -------------------------------------------------
+ * Noted starts this as it closes. Only the program, the uninstaller and the version in
+ * "Apps" change: shortcuts, start with Windows and the notes are left as they are. */
+static void DoUpdate(BOOL relaunch, BOOL background)
+{
+    WCHAR exe[MAX_PATH], uninstall[MAX_PATH], self[MAX_PATH];
+    swprintf_s(exe, _countof(exe), L"%s\\Noted.exe", g_install_dir);
+    swprintf_s(uninstall, _countof(uninstall), L"%s\\Uninstall.exe", g_install_dir);
+    GetModuleFileNameW(NULL, self, MAX_PATH);
+    if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) return; /* not installed: nothing to update */
+
+    BOOL written = FALSE;
+    for (int tries = 0; tries < 60 && !written; ++tries) {
+        RunningNoted found;
+        if (FindRunningNoted(&found)) {
+            /* still closing, or opened again meanwhile: ask it to save and go */
+            DWORD_PTR ignored = 0;
+            if (tries >= 6 && tries % 10 == 6) {
+                SendMessageTimeoutW(found.window, WM_NOTED_EXIT, 0, 0, SMTO_ABORTIFHUNG | SMTO_NORMAL, 8000, &ignored);
+            }
+        } else {
+            written = WriteResourceToFile(IDR_PAYLOAD, exe);
+        }
+        if (!written) Sleep(500);
+    }
+    if (written) {
+        CopyFileW(self, uninstall, FALSE);
+        HKEY key;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, UNINSTALL_KEY, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
+            WCHAR where[MAX_PATH] = L"";
+            DWORD size = sizeof(where) - sizeof(WCHAR), type = 0;
+            if (RegQueryValueExW(key, L"InstallLocation", NULL, &type, (BYTE *)where, &size) == ERROR_SUCCESS &&
+                _wcsicmp(where, g_install_dir) == 0) {
+                SetRegString(key, L"DisplayVersion", APP_VERSION);
+            }
+            RegCloseKey(key);
+        }
+    } else {
+        MessageBoxW(NULL, L"The update could not be installed. Noted is unchanged.", APP_NAME,
+                    MB_OK | MB_ICONWARNING);
+    }
+    if (relaunch) {
+        WCHAR command[MAX_PATH + 32];
+        swprintf_s(command, _countof(command), L"\"%s\"%s", exe, background ? L" --background" : L"");
+        STARTUPINFOW startup = { sizeof(startup) };
+        PROCESS_INFORMATION process;
+        if (CreateProcessW(exe, command, NULL, NULL, FALSE, 0, NULL, g_install_dir, &startup, &process)) {
+            AllowSetForegroundWindow(process.dwProcessId);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+        }
+    }
 }
 
 /* ---- The setup window --------------------------------------------------------
@@ -1049,6 +1105,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
         }
     } else if (wcsstr(command_line, L"/uninstall")) {
         StartUninstall();
+    } else if (wcsstr(command_line, L"/update")) {
+        InstallDirectory(g_install_dir, _countof(g_install_dir));
+        DoUpdate(wcsstr(command_line, L"/relaunch") != NULL, wcsstr(command_line, L"/background") != NULL);
     } else {
         RunWindow(PAGE_WELCOME, L"Noted Setup");
     }

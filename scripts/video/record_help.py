@@ -2,7 +2,7 @@
 
     python scripts/video/record_help.py [step ...]
 
-Pictures go to ../Noted-tools/video/public/more/<name>.png. Nothing is installed: the installer is only
+Pictures go to ../Noted-extras/Noted-tools/video/public/more/<name>.png. Nothing is installed: the installer is only
 pictured and then closed again.
 """
 import subprocess
@@ -12,7 +12,7 @@ import time
 import notedwin as n
 import record as r
 
-OUT = n.ROOT.parent / "Noted-tools" / "video" / "public" / "more"
+OUT = n.ROOT.parent / "Noted-extras" / "Noted-tools" / "video" / "public" / "more"
 
 
 def extra():

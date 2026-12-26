@@ -2,7 +2,7 @@
 
     python scripts/video/record.py
 
-Frames go to ../Noted-tools/video/public/rec/<scene>/0001.png ... and are used by the video.
+Frames go to ../Noted-extras/Noted-tools/video/public/rec/<scene>/0001.png ... and are used by the video.
 """
 import ctypes
 import json
@@ -13,7 +13,7 @@ import time
 import notedwin as n
 
 I, M = n.ids(), n.idm()
-OUT = n.ROOT.parent / "Noted-tools" / "video" / "public" / "rec"
+OUT = n.ROOT.parent / "Noted-extras" / "Noted-tools" / "video" / "public" / "rec"
 scenes = {}
 current = [None, None]  # scene name, function giving the window to picture
 
