@@ -42,7 +42,7 @@ For people who want quick notes on the desktop and a real notebook behind them, 
 
 ## Install
 
-Get it from the [latest release](https://github.com/Apofisy/Noted/releases/latest). Windows 10 or later.
+Get it from the [latest release](https://github.com/Apofisy/Noted/releases/latest). Windows 10 or later. About 6 MB to download, about 10 MB installed.
 
 - **[Noted-Setup.exe](https://github.com/Apofisy/Noted/releases/latest/download/Noted-Setup.exe)** installs Noted for your user. No administrator needed.
 - **[Noted-Portable.exe](https://github.com/Apofisy/Noted/releases/latest/download/Noted-Portable.exe)** runs without installing and keeps your notes in a `Noted-Data` folder beside it.

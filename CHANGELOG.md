@@ -8,7 +8,7 @@
 
 ### ✨ Features
 - **Updates:** Noted can look for a new version once a day. Choose **Automatic**, **Tell me** or **Off** in **Settings → Updates**; it asks the first time and contacts nothing before you answer.
-- **Signed releases:** Noted only installs an update signed with the project's release key.
+- **Safe updates:** Noted checks that an update is genuine before installing it.
 - Version 1.0.0 cannot update itself: install this one by hand once.
 
 ---
@@ -31,5 +31,5 @@ First public release.
 
 ### 🔐 Safe
 - **Locked notes:** password protected, encrypted with AES-256, with a recovery code, also inside backups.
-- **Automatic backups, version history and a Trash.**
+- **Automatic backups, version history and a Trash.**
 - **Problem reports:** if Noted ever closes by itself, it saves a small technical report (no notes, no file names) and, next time, shows you what it says. If you agree, your browser opens a bug report on GitHub with it filled in; nothing is sent until you press Submit there. Help also has *Report a problem* and *Suggest an idea*.
