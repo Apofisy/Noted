@@ -5,7 +5,7 @@
  * Each release carries update.txt beside the installer:
  *
  *     noted-update 1
- *     version 1.1.0
+ *     version 1.2.0
  *     size 2345678
  *     sha256 <64 hex digits>
  *     signature <128 hex digits>

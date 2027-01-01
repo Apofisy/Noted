@@ -141,6 +141,7 @@ static const RibbonItem home_items[] = {
     { L"Clipboard", E_PAGE, L"Copy", L"Copy the selection.  Ctrl+C", NOTED_RIBBON_COPY, KIND_SMALL, 0 },
     { L"Clipboard", E_ABC, L"Select all", L"Select all the text in the box you are typing in.  Ctrl+A", NOTED_RIBBON_SELECT_ALL, KIND_SMALL, 0 },
     { L"Find", E_MAGNIFIER, L"Search", L"Search all notes (titles, text, tags, dates and reminders), or find and replace in the open note.\nCtrl+E all notes, Ctrl+F this note, Ctrl+H replace.", NOTED_RIBBON_SEARCH, KIND_LARGE, F_DROPDOWN },
+    { L"Find", L"\U0001F4AC", L"Ask your notes", L"Ask a question and get an answer from your notes. The AI runs on this PC; locked notes are left out.", NOTED_RIBBON_ASK, KIND_LARGE, 0 },
 };
 
 static const RibbonItem insert_items[] = {
@@ -148,6 +149,7 @@ static const RibbonItem insert_items[] = {
     { L"Insert", E_BOOK, L"Note link", L"Link to another note: [[Note title]]. Selected words become the link; otherwise pick a note from the list.", NOTED_RIBBON_NOTE_LINK, KIND_LARGE, 0 },
     { L"Insert", L"\U0001F5C3\uFE0F", L"Table", L"Put a table in the note. Tab and Shift+Tab move between the cells; Tab in the last cell adds a row.", NOTED_RIBBON_TABLE, KIND_LARGE, F_DROPDOWN },
     { L"Insert", E_PICTURE, L"Picture", L"Insert a PNG, JPEG, GIF, BMP or TIFF picture.", NOTED_RIBBON_PICTURE, KIND_LARGE, 0 },
+    { L"Insert", L"\U0001F50D", L"Picture text", L"Read the words in the picture you clicked and copy them, ready to paste. It uses the text recognition built into Windows, on this PC.", NOTED_RIBBON_PICTURE_TEXT, KIND_LARGE, 0 },
     { L"Insert", L"\U0001F600", L"Emoji", L"Insert a coloured emoji picture from a small picker. It also links to the Windows emoji panel (Win + .).", NOTED_RIBBON_EMOJI, KIND_LARGE, 0 },
     { L"Insert", L"@500", L"File path", L"Insert the full path of a file on this PC.", NOTED_RIBBON_FILE_PATH, KIND_LARGE, 0 },
     { L"Insert", L"@501", L"Divider", L"Insert a line across the whole note to separate sections.", NOTED_RIBBON_DIVIDER, KIND_LARGE, 0 },
@@ -268,6 +270,7 @@ static const RibbonItem review_items[] = {
     { L"Protect", E_KEY, L"Password", L"Set or change your Noted password. A recovery code to use if it is forgotten is shown each time.", NOTED_RIBBON_PASSWORD, KIND_LARGE, 0 },
     { L"Protect", L"\U0001F9FE", L"Recovery code", L"Make a recovery code for your current password, without changing it. Needed once if your password was set before recovery codes existed. A new code replaces the old one.", NOTED_RIBBON_RECOVERY_CODE, KIND_SMALL, 0 },
     { L"Protect", L"❓", L"Forgot password?", L"Type your recovery code instead of the password, then set a new one. Only works for a password that has had a recovery code shown for it.", NOTED_RIBBON_FORGOT_PASSWORD, KIND_SMALL, 0 },
+    { L"Protect", L"\u2716", L"Remove password", L"Take the lock off every note and delete your password and recovery code. Asks for the password first.", NOTED_RIBBON_REMOVE_PASSWORD, KIND_SMALL, 0 },
 };
 
 #define TAB(name, items) { name, items, (int)(sizeof(items) / sizeof(items[0])) }

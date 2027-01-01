@@ -119,6 +119,7 @@
     <a class="logo" href="#top"><img src="logo.png" alt="">Noted</a>
     <a class="link" href="#notebook">Notebook</a>
     <a class="link" href="#write">Write</a>
+    <a class="link" href="#ask">Ask</a>
     <a class="link" href="#draw">Draw</a>
     <a class="link" href="#onenote">From OneNote</a>
     <a class="link" href="#questions">Questions</a>
@@ -164,6 +165,14 @@
       <p>Tick things off, make headings, and link one page to another by typing <kbd>[[</kbd>.</p>
     </div>
     <figure class="pic"><img src="screenshots/lists-demo.gif" width="674" height="355" style="height:auto" alt="Typing in Noted: a heading, a numbered list with a lettered sub-list, and to-dos, each formatted as it is typed" loading="lazy"></figure>
+  </div>
+</section>
+
+<section id="ask">
+  <div class="wrap center">
+    <h2>Ask your notes</h2>
+    <p class="intro">Type a question such as "When is my dentist appointment?" and get an answer from your own notes, with the pages it came from. The AI runs on your PC: your questions and notes are not sent anywhere, and locked notes are left out.</p>
+    <p class="small" style="max-width:620px;margin-left:auto;margin-right:auto">An optional extra: about 3.1 GB to download (0.7 GB more to read pictures) and a PC with 8 GB of memory or more is recommended. No graphics card is needed. Without the picture extra, Noted reads printed words in pictures with the text recognition built into Windows. Each answer links to its pages, so you can check the details in one click. <a href="help/ask-your-notes.html">How to get it, the models and their speed</a></p>
   </div>
 </section>
 
@@ -241,7 +250,7 @@
       <h2>Coming from OneNote?</h2>
       <p>Bring your notebooks with you. OneNote itself is not changed.</p>
       <p>Open the OneNote desktop app once so your notebooks are synced, then in Noted choose <strong>File → Import → From OneNote</strong> and pick what you want.</p>
-      <p>Text, lists, to-dos, tables, links and pictures come along. Handwriting and attached files stay in OneNote, and each page says where they were.</p>
+      <p>Text, lists, to-dos, tables, links, pictures, drawings and attached files come along. Anything Noted cannot read stays in OneNote, and the page says where it was.</p>
     </div>
     <ul class="paths">
       <li><span>Notebooks</span><i>→</i><b>Branches</b></li>
@@ -299,6 +308,7 @@
       <details><summary>Windows warns me about the download. Is it safe?</summary><p>The program is not code-signed yet, so Windows SmartScreen may show "Windows protected your PC". Click "More info" and then "Run anyway". Each release lists SHA-256 checksums so you can check your download, and all of the source code is on GitHub. Code signing is on the <a href="https://github.com/Apofisy/Noted/blob/main/ROADMAP.md">roadmap</a>.</p></details>
       <details><summary>Does Noted update itself?</summary><p>Only if you want it to. Noted asks you once: <strong>Automatic</strong>, <strong>Tell me</strong> or <strong>Off</strong>, and you can change it under <strong>Settings → Updates</strong>. A check contacts GitHub and sends none of your notes. Noted checks that an update is genuine before installing it. The portable version never replaces itself.</p></details>
       <details><summary>Where are my notes kept?</summary><p>On your PC. The installed version keeps them in your Windows profile. The portable version keeps them in a "Noted-Data" folder next to the program, so you can carry everything on a USB stick.</p></details>
+      <details><summary>Is the AI private? Do I have to use it?</summary><p>You do not have to: Noted downloads it only when you press <strong>Get the AI</strong>. The files come from Hugging Face and GitHub. After that it runs on your PC, and your questions and notes are not sent anywhere.</p></details>
       <details><summary>Installer or portable?</summary><p>The installer adds Noted to the Start menu and can start it with Windows. The portable version is a single file that needs no installing. Both are the same program.</p></details>
       <details><summary>Something went wrong. How do I report it?</summary><p>In Noted, open <strong>Help → Report a problem</strong>. If Noted closed unexpectedly, it offers this at the next start. Either way you read the report first, and nothing is sent unless you press Submit on GitHub, which needs a free GitHub account. Ideas are welcome under <strong>Help → Suggest an idea</strong>.</p></details>
       <details><summary>Who makes it?</summary><p>Noted is made by Apofisy and built with AI: the code was written by Claude (Anthropic) and tested along the way.</p></details>
@@ -309,7 +319,7 @@
 <section class="get" id="download">
   <div class="wrap">
     <h2>Get Noted</h2>
-    <p>One small program: about 6 MB to download, about 10 MB installed. Windows 10 and 11, 64-bit.</p>
+    <p>One small program: about 7 MB to download, about 13 MB installed. Windows 10 and 11, 64-bit. The AI for Ask your notes is a separate, optional download.</p>
     <div class="buttons">
       <a class="btn primary" href="https://github.com/Apofisy/Noted/releases/latest/download/Noted-Setup.exe">Download the installer</a>
       <a class="btn ghost" href="https://github.com/Apofisy/Noted/releases/latest/download/Noted-Portable.exe">Portable version</a>

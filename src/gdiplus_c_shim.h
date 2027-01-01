@@ -94,6 +94,8 @@ GpStatus WINAPI GdipGetImageHeight(GpImage *image, UINT *height);
 GpStatus WINAPI GdipGetImageHorizontalResolution(GpImage *image, REAL *resolution);
 GpStatus WINAPI GdipGetImageVerticalResolution(GpImage *image, REAL *resolution);
 GpStatus WINAPI GdipDisposeImage(GpImage *image);
+GpStatus WINAPI GdipCreateBitmapFromStream(IStream *stream, GpBitmap **bitmap);
+GpStatus WINAPI GdipCreateHBITMAPFromBitmap(GpBitmap *bitmap, HBITMAP *out, ARGB background);
 GpStatus WINAPI GdipCreateBitmapFromScan0(INT width, INT height, INT stride, INT format, BYTE *scan0, GpBitmap **bitmap);
 GpStatus WINAPI GdipGetImageGraphicsContext(GpImage *image, GpGraphics **graphics);
 GpStatus WINAPI GdipGraphicsClear(GpGraphics *graphics, ARGB color);

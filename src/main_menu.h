@@ -99,6 +99,7 @@ enum {
     NOTED_RIBBON_PASSWORD,
     NOTED_RIBBON_FORGOT_PASSWORD, /* set a new password using the recovery code instead of the old one */
     NOTED_RIBBON_RECOVERY_CODE,   /* make a recovery code for the password as it is now */
+    NOTED_RIBBON_REMOVE_PASSWORD,
     NOTED_RIBBON_NEW_TAG,
     NOTED_RIBBON_NOTE_LINK,
     NOTED_RIBBON_HISTORY,
@@ -140,7 +141,9 @@ enum {
     NOTED_RIBBON_REPORT,        /* Help > Report a problem */
     NOTED_RIBBON_SUGGEST,       /* Help > Suggest an idea */
     NOTED_RIBBON_LEARN,         /* Help > Learn Noted */
-    NOTED_RIBBON_LAST = NOTED_RIBBON_LEARN,
+    NOTED_RIBBON_PICTURE_TEXT,  /* copy the words in the picture clicked */
+    NOTED_RIBBON_ASK,           /* Ask your notes: the AI on this PC */
+    NOTED_RIBBON_LAST = NOTED_RIBBON_ASK,
     /* Kept for older callers: toggles between notebook and list view. */
     NOTED_RIBBON_VIEW
 };

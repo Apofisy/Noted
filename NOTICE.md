@@ -11,7 +11,7 @@ PARTICULAR PURPOSE. Back up your notes.
 
 Written by Apofisy with the help of AI (Claude, by Anthropic). Noted uses only
 components that come with Windows (Win32, RichEdit, GDI+, Direct2D, DirectWrite,
-Windows cryptography). No third-party libraries are included.
+Windows cryptography). No third-party libraries are built into Noted.
 
 ## Pictures and sounds (assets\)
 
@@ -39,6 +39,22 @@ The pictures are recordings of Noted with made-up notes. None of the tools below
 
 Kokoro was trained partly on recordings shared under Creative Commons Attribution:
 Koniwa `tnc` (CC BY 3.0) and SIWIS (CC BY 4.0).
+
+## The AI for Ask your notes
+
+Not part of Noted's download. It is fetched only when you ask for it, and copies are kept on Hugging Face
+and GitHub in case the originals move.
+
+| What | Made by | Licence |
+|------|---------|---------|
+| Engine: [llama.cpp](https://github.com/ggml-org/llama.cpp) b13810 | The ggml authors | MIT |
+| Model: [Qwen3.5-4B](https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF), with its picture part | Qwen team, Alibaba | Apache License 2.0 |
+
+## Microsoft Visual C++ files
+
+Noted carries `msvcp140.dll`, `vcruntime140.dll` and `vcruntime140_1.dll`, unchanged from Microsoft's
+Visual C++ redistributable files, and puts them beside the AI engine, which needs them. They are
+Microsoft's, not under Noted's licence.
 
 ## Warning
 

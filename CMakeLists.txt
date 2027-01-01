@@ -8,13 +8,38 @@ endif()
 # The .cpp files are C++ only because the Direct2D, GDI+ and spell-checking
 # headers have no C API.
 set(NOTED_SOURCES
-    src/main.c src/crash_report.c src/update.c src/update_ui.c src/update_ask.c src/excel_paste.c src/tables.c src/onenote.c src/links.c src/notes_file.c src/main_menu.c src/note_lock.c src/reminder_picker.c src/emoji_picker.c src/code_dialog.c src/shapes.c src/i18n.c
+    src/main.c src/crash_report.c src/update.c src/update_ui.c src/update_ask.c src/excel_paste.c src/tables.c src/onenote.c src/onenote_ink.c src/links.c src/notes_file.c src/main_menu.c src/note_lock.c src/sealed_files.c src/reminder_picker.c src/emoji_picker.c src/code_dialog.c src/shapes.c src/i18n.c
+    src/ai_ask.c src/ai_engine.c src/ai_setup.c src/ai_ui.c src/ocr.cpp
     src/ribbon_draw.cpp src/sketch.cpp src/picture_editor.cpp src/spell_review.cpp
     src/noted.rc)
 
-set(NOTED_LIBS winhttp
+set(NOTED_LIBS winhttp ws2_32 crypt32 wtsapi32
     user32 gdi32 comctl32 comdlg32 shell32 gdiplus ole32 advapi32 dwmapi uxtheme
     d2d1 dwrite windowscodecs bcrypt winmm shlwapi oleaut32)
+if(MSVC)
+    list(APPEND NOTED_LIBS runtimeobject) # text recognition (ocr.cpp), which needs C++17
+    set_source_files_properties(src/ocr.cpp PROPERTIES COMPILE_OPTIONS "/std:c++17")
+endif()
+
+# Ask your notes runs llama.cpp, which needs Microsoft's Visual C++ files and does not bring them; not
+# every PC has them. Noted carries the redistributable copies and puts them beside the engine.
+if(MSVC)
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+    include(InstallRequiredSystemLibraries)
+    set(NOTED_CRT "")
+    foreach(file ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS})
+        get_filename_component(name "${file}" NAME)
+        if(name MATCHES "^(msvcp140|vcruntime140|vcruntime140_1)\\.dll$")
+            file(COPY "${file}" DESTINATION "${CMAKE_BINARY_DIR}/crt")
+            list(APPEND NOTED_CRT "${CMAKE_BINARY_DIR}/crt/${name}")
+        endif()
+    endforeach()
+    list(LENGTH NOTED_CRT found)
+    if(NOT found EQUAL 3)
+        message(FATAL_ERROR "Visual C++ redistributable files not found: add them in the Visual Studio Installer.")
+    endif()
+    set_source_files_properties(src/noted.rc PROPERTIES OBJECT_DEPENDS "${NOTED_CRT}")
+endif()
 
 # Noted.exe          the normal program (notes live in %APPDATA%\Noted)
 # Noted-Portable.exe the same program, notes live in a "Noted-Data" folder next to it
@@ -27,6 +52,8 @@ foreach(target Noted NotedPortable)
     set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     target_link_libraries(${target} PRIVATE ${NOTED_LIBS})
     if(MSVC)
+        target_include_directories(${target} PRIVATE "${CMAKE_BINARY_DIR}/crt")
+        target_compile_definitions(${target} PRIVATE NOTED_CRT)
         target_compile_options(${target} PRIVATE /W4 /utf-8 $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
         # A .pdb with the program's debug information is made so that the technical report of an
         # error can be read. It stays with the builder; only the file name is stored in the program.
@@ -89,7 +116,7 @@ endif()
 # Automated tests (no window needed): build the NotedTests target, then
 #   ctest --test-dir build -C Release
 enable_testing()
-add_executable(NotedTests tests/tests.c tests/tests_tables.c tests/tests_onenote.c tests/tests_pixels.cpp tests/tests_update.c src/update.c src/crash_report.c src/tables.c src/excel_paste.c src/onenote.c src/links.c src/notes_file.c src/note_lock.c src/shapes.c src/picture_editor.cpp src/i18n.c)
+add_executable(NotedTests tests/tests.c tests/tests_tables.c tests/tests_onenote.c tests/tests_pixels.cpp tests/tests_update.c tests/tests_ask.c src/ai_ask.c src/update.c src/crash_report.c src/tables.c src/excel_paste.c src/onenote.c src/links.c src/notes_file.c src/note_lock.c src/sealed_files.c src/shapes.c src/picture_editor.cpp src/i18n.c)
 target_compile_definitions(NotedTests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 target_compile_features(NotedTests PRIVATE c_std_11)
 set_property(TARGET NotedTests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

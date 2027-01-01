@@ -1,0 +1,42 @@
+{
+ "voice": "af_heart",
+ "speed": 1.0,
+ "scenes": [
+  {
+   "id": "ai-intro",
+   "title": "Ask your notes",
+   "sub": "New in Noted",
+   "say": "Noted can now answer questions about your own notes."
+  },
+  {
+   "id": "ai-ask",
+   "title": "Just ask",
+   "sub": "The answer comes from what you wrote",
+   "say": "Type a question. The answer comes from what you wrote, with the page it came from."
+  },
+  {
+   "id": "ai-open",
+   "title": "Check it in one click",
+   "sub": "The page opens with the line marked",
+   "say": "One click opens that page, with the line marked, so you can check it."
+  },
+  {
+   "id": "ai-picture",
+   "title": "It reads pictures too",
+   "sub": "Photos, scans and screenshots",
+   "say": "Kept a picture of a bill or an invoice? It can read that as well."
+  },
+  {
+   "id": "ai-private",
+   "title": "It stays on your PC",
+   "sub": "No account. Nothing sent.",
+   "say": "The AI runs on your own PC. No account, and your questions and notes are not sent anywhere. Locked notes are left out."
+  },
+  {
+   "id": "ai-end",
+   "title": "",
+   "sub": "",
+   "say": "Ask your notes is an optional download for Noted, which is free and open source."
+  }
+ ]
+}

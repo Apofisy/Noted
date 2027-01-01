@@ -446,6 +446,13 @@ static void TestMergeDirections(void)
     CHECK(TableRtfHas(editor, "\\clvmrg", 3));
     CHECK(Seek(editor, 0, 0) && TableEdit(editor, TABLE_DELETE_ROW));      /* the block starts one row down */
     CHECK(TableRtfHas(editor, "\\clvmgf", 1) && TableRtfHas(editor, "\\clvmrg", 2));
+    /* the block's words were in the deleted row: they are in the row that now starts it, once */
+    CHECK(TableRead(editor, CaretAt(editor), &read) && read.rows == 3 && read.cols == 3);
+    CHECK(wcsstr(TableCell(&read, 0, 1), L"b") && wcsstr(TableCell(&read, 0, 1), L"e") &&
+          wcsstr(TableCell(&read, 0, 1), L"h"));
+    CHECK(Same(&read, 1, 1, L"") && Same(&read, 2, 1, L""));
+    CHECK(Same(&read, 1, 0, L"d") && Same(&read, 1, 2, L"f") && Same(&read, 2, 0, L"g") && Same(&read, 2, 2, L"i"));
+    TableFree(&read);
     CHECK(Seek(editor, 0, 1) && TableEdit(editor, TABLE_UNMERGE));
     CHECK(TableRtfHas(editor, "\\clvmgf", 0) && TableRtfHas(editor, "\\clvmrg", 0));
     CHECK(Seek(editor, 1, 1) && TableEdit(editor, TABLE_MERGE_LEFT));
@@ -453,6 +460,109 @@ static void TestMergeDirections(void)
     CHECK(Seek(editor, 2, 0) && !TableEdit(editor, TABLE_MERGE_UP));       /* the cell above is wider */
     DestroyWindow(editor);
 }
+/* Deleting the row that holds a merged block's words, in a block of two rows. */
+static void TestDeleteTopOfBlock(void)
+{
+    HWND editor = NewEditor();
+    CHECK(editor != NULL);
+    if (!editor) return;
+    static const WCHAR *const texts[] = { L"a", L"one\ntwo", L"c", L"three", L"e", L"f" };
+    TableData data = { 0 };
+    MakeData(&data, 3, 2, texts);
+    CHECK(TableInsertData(editor, &data, FALSE));
+    TableFree(&data);
+    TableData read = { 0 };
+    CHECK(Seek(editor, 0, 1) && TableEdit(editor, TABLE_MERGE_DOWN));
+    CHECK(Seek(editor, 0, 0) && TableEdit(editor, TABLE_DELETE_ROW));
+    CHECK(TableRead(editor, CaretAt(editor), &read) && read.rows == 2 && read.cols == 2);
+    CHECK(wcsstr(TableCell(&read, 0, 1), L"one") && wcsstr(TableCell(&read, 0, 1), L"two") &&
+          wcsstr(TableCell(&read, 0, 1), L"three"));
+    CHECK(Same(&read, 0, 0, L"c") && Same(&read, 1, 0, L"e") && Same(&read, 1, 1, L"f"));
+    TableFree(&read);
+    DestroyWindow(editor);
+}
+
+/* The moved words keep their look, and no other cell takes it. */
+static void TestDeleteTopKeepsAll(void)
+{
+    HWND editor = NewEditor();
+    CHECK(editor != NULL);
+    if (!editor) return;
+    static const WCHAR *const texts[] = { L"a", L"top", L"c", L"", L"e", L"f" };
+    TableData data = { 0 };
+    MakeData(&data, 3, 2, texts);
+    CHECK(TableInsertData(editor, &data, FALSE));
+    TableFree(&data);
+    TableData read = { 0 };
+    CHECK(Seek(editor, 0, 1) && TableEdit(editor, TABLE_MERGE_DOWN));
+    CHECK(Seek(editor, 0, 1));
+    CHARRANGE word;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&word);
+    word.cpMax = word.cpMin + 3; /* "top" */
+    SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&word);
+    PARAFORMAT2 para = { 0 };
+    para.cbSize = sizeof(para);
+    para.dwMask = PFM_ALIGNMENT;
+    para.wAlignment = PFA_CENTER;
+    CHECK(SendMessageW(editor, EM_SETPARAFORMAT, 0, (LPARAM)&para));
+    CHARFORMAT2W bold = { 0 };
+    bold.cbSize = sizeof(bold);
+    bold.dwMask = CFM_BOLD;
+    bold.dwEffects = CFE_BOLD;
+    CHECK(SendMessageW(editor, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&bold));
+    CHECK(Seek(editor, 0, 0) && TableEdit(editor, TABLE_DELETE_ROW));
+    CHECK(TableRead(editor, CaretAt(editor), &read) && read.rows == 2 && read.cols == 2);
+    CHECK(wcsstr(TableCell(&read, 0, 1), L"top") != NULL);
+    CHECK(Same(&read, 0, 0, L"c") && Same(&read, 1, 0, L"e") && Same(&read, 1, 1, L"f"));
+    TableFree(&read);
+    for (int row = 0; row < 2; ++row) {
+        for (int col = 0; col < 2; ++col) {
+            CHECK(Seek(editor, row, col));
+            SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&word);
+            word.cpMax = word.cpMin + 1;
+            SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&word);
+            para.dwMask = PFM_ALIGNMENT;
+            SendMessageW(editor, EM_GETPARAFORMAT, 0, (LPARAM)&para);
+            bold.dwMask = CFM_BOLD;
+            SendMessageW(editor, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&bold);
+            const BOOL moved = row == 0 && col == 1;
+            CHECK((para.wAlignment == PFA_CENTER) == moved);
+            CHECK(((bold.dwEffects & CFE_BOLD) != 0) == moved);
+        }
+    }
+    DestroyWindow(editor);
+}
+
+/* A top row centred all through: the control then says so once, for the first cell only. */
+static void TestDeleteTopOfCentredRow(void)
+{
+    HWND editor = NewEditor();
+    CHECK(editor != NULL);
+    if (!editor) return;
+    static const WCHAR *const texts[] = { L"a", L"top", L"c", L"", L"e", L"f" };
+    TableData data = { 0 };
+    MakeData(&data, 3, 2, texts);
+    CHECK(TableInsertData(editor, &data, FALSE));
+    TableFree(&data);
+    CHECK(Seek(editor, 0, 1) && TableEdit(editor, TABLE_MERGE_DOWN));
+    PARAFORMAT2 para = { 0 };
+    para.cbSize = sizeof(para);
+    para.dwMask = PFM_ALIGNMENT;
+    para.wAlignment = PFA_CENTER;
+    for (int col = 0; col < 2; ++col) {
+        CHECK(Seek(editor, 0, col) && SendMessageW(editor, EM_SETPARAFORMAT, 0, (LPARAM)&para));
+    }
+    CHECK(Seek(editor, 0, 0) && TableEdit(editor, TABLE_DELETE_ROW));
+    CHECK(Seek(editor, 0, 1));
+    para.wAlignment = 0;
+    SendMessageW(editor, EM_GETPARAFORMAT, 0, (LPARAM)&para);
+    CHECK(para.wAlignment == PFA_CENTER);
+    CHECK(Seek(editor, 1, 1));
+    SendMessageW(editor, EM_GETPARAFORMAT, 0, (LPARAM)&para);
+    CHECK(para.wAlignment != PFA_CENTER);
+    DestroyWindow(editor);
+}
+
 /* The OneNote-style commands: select, merge and delete what is selected, split, sort, header row, borders. */
 static void TestMenuCommands(void)
 {
@@ -797,6 +907,16 @@ static void TestOneNoteHtml(void)
     CHECK(widest >= 6000);
     free(blob.data);
     DestroyWindow(editor);
+
+    /* spans far past the limit, in a cell that is not the first: their sum must not wrap around */
+    static const char huge[] =
+        "<html><body><table><tr><td>a</td><td colspan=2147483647 rowspan=2147483647>b</td></tr>"
+        "<tr><td>c</td></tr></table></body></html>";
+    editor = NewEditor();
+    CHECK(editor != NULL);
+    if (!editor) return;
+    CHECK(ExcelPasteInsertHtml(editor, huge, sizeof(huge) - 1) == EXCEL_PASTE_INSERTED);
+    DestroyWindow(editor);
 }
 
 /* Cells copied from Excel, as the clipboard's text gives them. */
@@ -956,6 +1076,9 @@ int RunTableTests(int *checks)
     TestEmptyTable();
     TestSecondTable();
     TestMergeDirections();
+    TestDeleteTopOfBlock();
+    TestDeleteTopKeepsAll();
+    TestDeleteTopOfCentredRow();
     TestMenuCommands();
     TestStyles();
     TestFiles();

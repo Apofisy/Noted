@@ -9,6 +9,8 @@
 
 #include <richedit.h>
 #include <math.h>
+#include <stdio.h>
+#include <io.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -33,6 +35,8 @@ typedef struct Shape {
     POINT *points;
     LONG anchor_cp;  /* the character at the line the shape is tied to, -1 = not tied yet */
     int anchor_off;  /* how far below that line's top the shape starts */
+    BOOL unplaced;   /* imported: the points are twips from the anchor_cp character, not yet placed */
+    BOOL follows;    /* imported: stays with that character however the text above it is wrapped */
     int wrap;        /* 0 = over the text, 2 = square (text around), 3 = top and bottom; behind is a flag */
     int ap_left, ap_right, ap_space; /* the paragraph formatting this shape's wrapping applied (twips) */
     BOOL fill;       /* box, triangle, circle: filled with a see-through tint of the colour */
@@ -158,20 +162,62 @@ static void AddShape(ShapeSet *set, Shape *s)
     *link = s;
 }
 
-/* ---- undo: whole-set snapshots kept as text ---- */
-static char *Snapshot(ShapeSet *set)
+/* A scratch file Windows keeps in memory when it can; wiped before it goes, as it may hold a locked
+ * note's drawings. */
+static FILE *ScratchFile(void)
 {
-    FILE *file = tmpfile();
-    if (!file) return NULL;
-    ShapesWrite(set, file, "0000000000000000");
-    long length = ftell(file);
-    char *text = (char *)malloc((size_t)length + 1);
-    if (text) {
-        rewind(file);
-        size_t got = length > 0 ? fread(text, 1, (size_t)length, file) : 0;
-        text[got] = '\0';
+    WCHAR folder[MAX_PATH], path[MAX_PATH];
+    if (!GetTempPathW(MAX_PATH, folder) || !GetTempFileNameW(folder, L"ntd", 0, path)) return NULL;
+    HANDLE handle = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                                FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    if (handle == INVALID_HANDLE_VALUE) return NULL;
+    int descriptor = _open_osfhandle((intptr_t)handle, 0);
+    FILE *file = descriptor >= 0 ? _fdopen(descriptor, "w+b") : NULL;
+    if (!file) {
+        if (descriptor >= 0) _close(descriptor);
+        else CloseHandle(handle);
+    }
+    return file;
+}
+
+static void CloseScratch(FILE *file)
+{
+    long length = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : 0;
+    static const char zeros[4096];
+    rewind(file);
+    for (long left = length; left > 0; left -= (long)sizeof(zeros)) {
+        fwrite(zeros, 1, left > (long)sizeof(zeros) ? sizeof(zeros) : (size_t)left, file);
     }
     fclose(file);
+}
+
+/* ---- undo: whole-set snapshots kept as text ---- */
+
+/* Everything written to file, or NULL. A full disk must not pass for a short list of drawings: a note
+ * is locked with this text, and its readable drawings are erased afterwards. */
+char *ShapesTextFrom(FILE *file)
+{
+    if (fflush(file) != 0 || ferror(file)) return NULL;
+    long length = ftell(file);
+    if (length < 0) return NULL;
+    char *text = (char *)malloc((size_t)length + 1);
+    if (!text) return NULL;
+    rewind(file);
+    if (length > 0 && fread(text, 1, (size_t)length, file) != (size_t)length) {
+        free(text);
+        return NULL;
+    }
+    text[length] = '\0';
+    return text;
+}
+
+static char *Snapshot(ShapeSet *set)
+{
+    FILE *file = ScratchFile();
+    if (!file) return NULL;
+    ShapesWrite(set, file, "0000000000000000");
+    char *text = ShapesTextFrom(file);
+    CloseScratch(file);
     return text;
 }
 
@@ -278,8 +324,30 @@ static int PageYOf(HWND editor, LONG cp, int scroll_y)
     return (int)at.y + scroll_y;
 }
 
+/* how far below its character's line a following shape is now (it may have been dragged) */
+static void Measure(HWND editor, Shape *s)
+{
+    POINT scroll = { 0, 0 };
+    SendMessageW(editor, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    s->anchor_off = BoxOf(s).top - PageYOf(editor, s->anchor_cp, scroll.y);
+}
+
+/* put a following shape back beside its character */
+static void Follow(HWND editor, Shape *s)
+{
+    POINT scroll = { 0, 0 };
+    SendMessageW(editor, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    int dy = PageYOf(editor, s->anchor_cp, scroll.y) + s->anchor_off - BoxOf(s).top;
+    for (int i = 0; i < s->count; ++i) s->points[i].y += dy;
+}
+
 static void AttachShape(HWND editor, Shape *s)
 {
+    if (s->unplaced) return;
+    if (s->follows && s->anchor_cp >= 0 && s->anchor_cp <= TextLength(editor)) {
+        Measure(editor, s);
+        return;
+    }
     POINT scroll = { 0, 0 };
     SendMessageW(editor, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
     RECT box = BoxOf(s);
@@ -313,6 +381,25 @@ static BOOL EditorReady(HWND editor, int *width)
     return TRUE;
 }
 
+/* an imported drawing: put it where its character is on this screen */
+static void PlaceShape(HWND editor, Shape *s)
+{
+    POINT scroll = { 0, 0 };
+    SendMessageW(editor, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
+    POINTL at = { 0, 0 };
+    SendMessageW(editor, EM_POSFROMCHAR, (WPARAM)&at, s->anchor_cp);
+    HDC dc = GetDC(editor);
+    int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSY) : 96;
+    if (dc) ReleaseDC(editor, dc);
+    for (int i = 0; i < s->count; ++i) {
+        s->points[i].x = at.x + scroll.x + MulDiv(s->points[i].x, dpi, 1440);
+        s->points[i].y = at.y + scroll.y + MulDiv(s->points[i].y, dpi, 1440);
+    }
+    s->unplaced = FALSE;
+    s->follows = TRUE;
+    s->anchor_off = BoxOf(s).top - (at.y + scroll.y);
+}
+
 static void TrackText(HWND editor, ShapeSet *set)
 {
     int width = 0;
@@ -321,6 +408,8 @@ static void TrackText(HWND editor, ShapeSet *set)
     set->tracked = TRUE;
     set->tracked_width = width;
     for (Shape *s = set->first; s; s = s->next) {
+        if (s->unplaced) PlaceShape(editor, s);
+        else if (s->follows && s->anchor_cp >= 0) Follow(editor, s);
         if (s->anchor_cp < 0) AttachShape(editor, s);
     }
 }
@@ -350,7 +439,9 @@ BOOL ShapesTextChanged(HWND editor, ShapeSet *set)
     if (set->tracked && !fresh && width != set->tracked_width) {
         /* the editor changed width: the text wraps differently now. Tie the shapes again where they are. */
         set->tracked = FALSE;
-        for (Shape *w = set->first; w; w = w->next) w->anchor_cp = -1;
+        for (Shape *w = set->first; w; w = w->next) {
+            if (!w->unplaced && !w->follows) w->anchor_cp = -1;
+        }
     }
     if (!set->tracked) {
         TrackText(editor, set);
@@ -367,7 +458,7 @@ BOOL ShapesTextChanged(HWND editor, ShapeSet *set)
     SendMessageW(editor, EM_GETSCROLLPOS, 0, (LPARAM)&scroll);
     BOOL moved = FALSE;
     for (Shape *s = set->first; s; s = s->next) {
-        if (s->anchor_cp < 0) continue;
+        if (s->anchor_cp < 0 || s->unplaced) continue;
         if (delta > 0) {
             if (caret.cpMax - delta <= s->anchor_cp) s->anchor_cp += delta;
         } else if (caret.cpMax < s->anchor_cp) {
@@ -1032,6 +1123,7 @@ GpStatus WINAPI GdipSetPenLineJoin(GpPen *pen, int join);
 #endif
 static void DrawOne(GpGraphics *g, const Shape *s, int dy)
 {
+    if (s->unplaced) return; /* not placed yet: its points mean nothing on screen */
     if (s->kind == K_PICTURE) {
         DrawPicture(g, (Shape *)s, dy);
         return;
@@ -1230,9 +1322,17 @@ static void PaintOn(HWND editor, ShapeSet *set, HDC dc, BOOL release)
         int width = 0;
         if (set->tracked && EditorReady(editor, &width) && width != set->tracked_width) {
             set->tracked = FALSE;
-            for (Shape *w = set->first; w; w = w->next) w->anchor_cp = -1;
+            for (Shape *w = set->first; w; w = w->next) {
+                if (!w->unplaced && !w->follows) w->anchor_cp = -1;
+            }
         }
-        if (!set->tracked) TrackText(editor, set);
+        if (!set->tracked) {
+            TrackText(editor, set);
+        } else if (EditorReady(editor, &width)) {
+            for (Shape *w = set->first; w; w = w->next) {
+                if (w->follows && w->anchor_cp >= 0) Measure(editor, w);
+            }
+        }
     }
     RECT client;
     GetClientRect(editor, &client);
@@ -1784,7 +1884,8 @@ BOOL ShapesMessage(HWND editor, ShapeSet **setp, UINT message, WPARAM wparam, LP
             Shape *hit = ShapeAtText(editor, existing, page);
             if (hit && hit->kind == K_MARKER) hit = NULL; /* marked words are still words: Select picks a stroke */
             if (!hit) {
-                if (existing->selected || existing->all) {
+                if (existing->selected || existing->all || HasExtras(existing)) {
+                    ClearExtras(existing);
                     existing->selected = NULL;
                     existing->all = FALSE;
                     InvalidateRect(editor, NULL, FALSE);
@@ -1799,6 +1900,9 @@ BOOL ShapesMessage(HWND editor, ShapeSet **setp, UINT message, WPARAM wparam, LP
             }
             if (!IsPicked(existing, hit)) {
                 ClearExtras(existing);
+                existing->selected = hit;
+            } else if (!existing->selected) {
+                hit->extra = FALSE; /* the selected one is gone: this one takes its place */
                 existing->selected = hit;
             }
             existing->all = FALSE;
@@ -2383,6 +2487,13 @@ BOOL ShapesAction(ShapeSet *set, int action, HWND editor)
     return TRUE;
 }
 
+BOOL ShapesSelectedPictureFile(ShapeSet *set, WCHAR *path, size_t capacity)
+{
+    Shape *s = set ? set->selected : NULL;
+    if (!s || s->kind != K_PICTURE || !s->name[0] || !g_picture_dir[0]) return FALSE;
+    return _snwprintf_s(path, capacity, _TRUNCATE, L"%s\\%s", g_picture_dir, s->name) > 0;
+}
+
 BOOL ShapesSelectedIsAnimated(ShapeSet *set)
 {
     Shape *s = set ? set->selected : NULL;
@@ -2395,8 +2506,19 @@ BOOL ShapesSelectedIsAnimated(ShapeSet *set)
     return ShapesFileIsAnimated(path);
 }
 
-BOOL ShapesEditFrames(ShapeSet *set, HWND editor)
+/* While a board is open the note may be locked (its shapes freed) or reloaded: the picture is found again
+ * by its file name, or not at all. */
+static Shape *PictureByName(ShapeSet *set, const WCHAR *name)
 {
+    for (Shape *s = set ? set->first : NULL; s; s = s->next) {
+        if (s->kind == K_PICTURE && _wcsicmp(s->name, name) == 0) return s;
+    }
+    return NULL;
+}
+
+BOOL ShapesEditFrames(ShapeSet **setp, HWND editor)
+{
+    ShapeSet *set = setp ? *setp : NULL;
     Shape *s = set ? set->selected : NULL;
     if (!s || !ShapesSelectedIsAnimated(set)) return FALSE;
     static unsigned counter;
@@ -2409,7 +2531,16 @@ BOOL ShapesEditFrames(ShapeSet *set, HWND editor)
     swprintf(project_path, _countof(project_path), L"%s\\%s", g_picture_dir, project);
     HWND owner = editor ? GetAncestor(editor, GA_ROOT) : NULL;
     BOOL plain = FALSE;
+    WCHAR was[40];
+    wcscpy_s(was, _countof(was), s->name);
     if (!SketchEditFrames(owner, source, s->rot, gif_path, project_path, &plain)) return FALSE;
+    set = editor && !IsWindow(editor) ? NULL : *setp;
+    s = PictureByName(set, was);
+    if (!s) {
+        DeleteFileW(gif_path); /* drawn over a picture that is not there any more */
+        DeleteFileW(project_path);
+        return FALSE;
+    }
     Remember(set);
     DropPictureCache(s);
     if (s->image) GdipDisposeImage(s->image);
@@ -2429,8 +2560,9 @@ BOOL ShapesEditFrames(ShapeSet *set, HWND editor)
     return TRUE;
 }
 
-BOOL ShapesEditPicture(ShapeSet *set, HWND editor)
+BOOL ShapesEditPicture(ShapeSet **setp, HWND editor)
 {
+    ShapeSet *set = setp ? *setp : NULL;
     Shape *s = set ? set->selected : NULL;
     if (!s || s->kind != K_PICTURE || !s->name[0] || !g_picture_dir[0]) return FALSE;
     static unsigned counter;
@@ -2440,6 +2572,8 @@ BOOL ShapesEditPicture(ShapeSet *set, HWND editor)
     swprintf(target, _countof(target), L"%s\\%s", g_picture_dir, name);
     int old_w = 0, old_h = 0, new_w = 0, new_h = 0;
     HWND owner = editor ? GetAncestor(editor, GA_ROOT) : NULL;
+    WCHAR was[40];
+    wcscpy_s(was, _countof(was), s->name);
     const WCHAR *dot = wcsrchr(s->name, L'.');
     if (s->over[0] || (dot && _wcsicmp(dot, L".gif") == 0)) {
         /* a GIF keeps moving: what is drawn goes into a file of its own and is shown on top */
@@ -2447,6 +2581,12 @@ BOOL ShapesEditPicture(ShapeSet *set, HWND editor)
         swprintf(last, _countof(last), L"%s\\%s", g_picture_dir, s->over);
         BOOL empty = FALSE;
         if (!SketchEditOverlay(owner, source, s->rot, s->over[0] ? last : NULL, target, &empty)) return FALSE;
+        set = editor && !IsWindow(editor) ? NULL : *setp;
+        s = PictureByName(set, was);
+        if (!s) {
+            DeleteFileW(target);
+            return FALSE;
+        }
         Remember(set);
         if (s->over_image) GdipDisposeImage(s->over_image);
         s->over_image = NULL;
@@ -2463,6 +2603,12 @@ BOOL ShapesEditPicture(ShapeSet *set, HWND editor)
     }
     if (!SketchEditFile(owner, source, s->rot, target, &old_w, &old_h, &new_w, &new_h) || old_w <= 0 || old_h <= 0 ||
         new_w <= 0 || new_h <= 0) {
+        return FALSE;
+    }
+    set = editor && !IsWindow(editor) ? NULL : *setp;
+    s = PictureByName(set, was);
+    if (!s) {
+        DeleteFileW(target);
         return FALSE;
     }
     Remember(set);
@@ -2486,11 +2632,22 @@ BOOL ShapesEditPicture(ShapeSet *set, HWND editor)
     return TRUE;
 }
 
+void ShapesPlace(HWND editor, ShapeSet *set)
+{
+    for (Shape *s = set ? set->first : NULL; s; s = s->next) {
+        if (s->unplaced) {
+            TrackText(editor, set);
+            return;
+        }
+    }
+}
+
 /* How far down the lowest shape reaches (page coordinates), 0 when there are none. */
 int ShapesLowestBottom(ShapeSet *set)
 {
     int lowest = 0;
     for (Shape *s = set ? set->first : NULL; s; s = s->next) {
+        if (s->unplaced) continue; /* still in OneNote's own measure, not in pixels */
         RECT box = BoxOf(s);
         if (box.bottom > lowest) lowest = (int)box.bottom;
     }
@@ -2511,6 +2668,7 @@ BOOL ShapesStyleSelected(ShapeSet *set, COLORREF color, int width)
     return TRUE;
 }
 BOOL ShapesAny(ShapeSet *set) { return set && set->first; }
+BOOL ShapesPicked(ShapeSet *set) { return set && set->first && (set->all || set->selected); }
 
 /* ---- select all, copy and paste ---- */
 static UINT ClipFormat(void)
@@ -2524,7 +2682,7 @@ static void PutShapesOnClipboard(HWND editor, ShapeSet *set)
 {
     if (!set || !set->first) return;
     if (!set->all && !set->selected) return;
-    FILE *file = tmpfile();
+    FILE *file = ScratchFile();
     if (!file) return;
     for (Shape *s = set->first; s; s = s->next) {
         if (!set->all && !IsPicked(set, s)) continue;
@@ -2553,7 +2711,7 @@ static void PutShapesOnClipboard(HWND editor, ShapeSet *set)
             GlobalFree(memory);
         }
     }
-    fclose(file);
+    CloseScratch(file);
 }
 
 static BOOL TakeShapesFromClipboard(HWND editor, ShapeSet **setp)
@@ -2568,10 +2726,21 @@ static BOOL TakeShapesFromClipboard(HWND editor, ShapeSet **setp)
         if (text) {
             memcpy(text, data, size);
             text[size] = '\0';
+            int had = 0;
+            for (Shape *s = *setp ? (*setp)->first : NULL; s; s = s->next) ++had;
             for (char *line = strtok(text, "\r\n"); line; line = strtok(NULL, "\r\n")) {
                 if (line[0] == 'S' && line[1] == '|' && strlen(line) > 19 && line[18] == '|') {
                     ShapesParse(setp, line + 19);
                     any = TRUE;
+                }
+            }
+            /* The pasted ones (newest last) are not tied to the characters of the note they came from. */
+            for (Shape *s = *setp ? (*setp)->first : NULL; s; s = s->next) {
+                if (had > 0) {
+                    --had;
+                } else if (!s->unplaced) {
+                    s->follows = FALSE;
+                    s->anchor_cp = -1;
                 }
             }
             free(text);
@@ -2666,7 +2835,7 @@ BOOL ShapesUndo(ShapeSet *set, BOOL redo, HWND editor)
     if (!redo && !(set->last_was_shape && set->undo_count > 0)) return FALSE;
     if (redo && !(set->last_was_shape && set->redo_count > 0)) return FALSE;
     char *now = Snapshot(set);
-    if (!now) return FALSE;
+    if (!now) return TRUE; /* nothing can be kept (disk full): do nothing, rather than undo the text instead */
     char **from = redo ? set->redo : set->undo;
     int *from_count = redo ? &set->redo_count : &set->undo_count;
     char **to = redo ? set->undo : set->redo;
@@ -2711,6 +2880,8 @@ void ShapesWrite(ShapeSet *set, FILE *file, const char *tag)
             for (int i = 0; i < s->tv_n && i < 24; ++i) fprintf(file, ",%d", s->tv[i]);
         }
         if (s->anchor_cp >= 0) fprintf(file, "|n:%ld,%d", (long)s->anchor_cp, s->anchor_off);
+        if (s->unplaced) fputs("|u", file);
+        if (s->follows) fputs("|a", file);
         if (s->kind == K_STEP) fprintf(file, "|s:%d", s->number);
         if (s->kind == K_PICTURE) {
             char name[48];
@@ -2798,6 +2969,14 @@ void ShapesParse(ShapeSet **setp, const char *rest)
             s->anchor_off = off;
             p += 3 + step;
         }
+    }
+    if (p[0] == '|' && p[1] == 'u' && s->anchor_cp >= 0) {
+        s->unplaced = TRUE;
+        p += 2;
+    }
+    if (p[0] == '|' && p[1] == 'a' && s->anchor_cp >= 0) {
+        s->follows = TRUE;
+        p += 2;
     }
     if (kind == K_STEP) {
         int number = 1;

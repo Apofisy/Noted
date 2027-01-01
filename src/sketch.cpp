@@ -1988,6 +1988,17 @@ Pixels CopyPixels(Sketch &k, int *w, int *h, const wchar_t **what)
     return out;
 }
 
+/* set by main.c: whether the window the board was opened from shows a locked note, and how to mark a copy */
+static BOOL (*g_private_source)(HWND owner);
+static void (*g_private_mark)(void);
+static BOOL g_private_copy;
+
+extern "C" void SketchSetPrivateSource(BOOL (*source)(HWND owner), void (*mark)(void))
+{
+    g_private_source = source;
+    g_private_mark = mark;
+}
+
 bool PutOnClipboard(HWND window, Pixels &px, int w, int h)
 {
     Wrap wrap(px, w, h);
@@ -1999,6 +2010,7 @@ bool PutOnClipboard(HWND window, Pixels &px, int w, int h)
         return false;
     }
     EmptyClipboard();
+    if (g_private_copy && g_private_mark) g_private_mark();
     if (!SetClipboardData(CF_BITMAP, handle)) DeleteObject(handle);
     CLSID png;
     IStream *stream = nullptr;
@@ -2137,6 +2149,7 @@ void Crop(Sketch &k)
     CommitText(k, true);
     CommitPending(k);
     RECT b;
+    bool piece = k.flo.on;
     if (k.flo.on) {
         b = ClipToCanvas(k, FloatBounds(k.flo));
         DropFloat(k);
@@ -2149,15 +2162,25 @@ void Crop(Sketch &k)
     }
     if (IsRectEmpty(&b)) return;
     std::vector<unsigned char> mask = k.mask;
-    bool shaped = HasMask(k) && !k.flo.on;
+    bool shaped = HasMask(k) && !piece;
     int w = k.canvas_w;
-    ResizeCanvas(k, b.right - b.left, b.bottom - b.top, -b.left, -b.top);
-    if (shaped) { /* outside a free-form or smart pick, the layers become see-through (the paper white) */
+    bool whole = b.left == 0 && b.top == 0 && b.right == k.canvas_w && b.bottom == k.canvas_h;
+    /* the canvas stays as it is: over a GIF it must, and a box of the whole canvas changes nothing */
+    bool in_place = !k.backdrop.empty() || whole;
+    if (in_place) {
+        if (whole && !shaped) return;
+        PushUndo(k);
+    } else {
+        ResizeCanvas(k, b.right - b.left, b.bottom - b.top, -b.left, -b.top);
+    }
+    if (shaped || in_place) { /* outside what was picked, the layers become see-through (the paper white) */
+        int ox = in_place ? 0 : b.left, oy = in_place ? 0 : b.top;
         for (Layer &l : k.layers) {
             Pixels &px = Mutable(l);
             for (int y = 0; y < k.canvas_h; ++y)
                 for (int x = 0; x < k.canvas_w; ++x) {
-                    unsigned m = mask[(size_t)(y + b.top) * w + (x + b.left)];
+                    POINT at = { x, y };
+                    unsigned m = shaped ? mask[(size_t)(y + oy) * w + (x + ox)] : PtInRect(&b, at) ? 255u : 0u;
                     if (m == 255) continue;
                     uint32_t &p = px[(size_t)y * k.canvas_w + x];
                     if (l.background) p = Blend(0xFFFFFFFFu, p, m);
@@ -2166,8 +2189,12 @@ void Crop(Sketch &k)
         }
         ChangedAll(k);
     }
-    k.centered = true;
-    k.zoom = FitZoom(k);
+    if (in_place) {
+        ClearMask(k);
+    } else {
+        k.centered = true;
+        k.zoom = FitZoom(k);
+    }
     Layout(k);
 }
 
@@ -2279,6 +2306,8 @@ void LayerMenu(Sketch &k, int index, POINT at)
 {
     if (index < 0 || index >= (int)k.layers.size()) return;
     CommitText(k, true);
+    CommitPending(k); /* while its own layer is still the active one */
+    DropFloat(k);
     k.active = index;
     Layout(k);
     InvalidateRect(k.window, nullptr, FALSE);
@@ -4433,6 +4462,10 @@ bool KeyDown(Sketch &k, WPARAM key)
 {
     bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0, shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
     if (ctrl) {
+        /* not in the middle of a drag: pasting or undoing can change the size of the canvas under it */
+        if (k.drag != D_NONE && (key == 'Z' || key == 'Y' || key == 'V' || key == 'X' || key == 'A' || key == 'D' ||
+                                 key == 'I' || key == VK_RETURN))
+            return true;
         switch (key) {
         case 'Z': if (shift) RedoStep(k); else UndoStep(k); break;
         case 'Y': RedoStep(k); break;
@@ -4603,6 +4636,7 @@ void StoreFrame(Sketch &k)
 {
     CommitAll(k);
     Film &f = *k.film;
+    if (f.picking) return; /* it was stored on the way in; f.cur is only the frame on show */
     Recomposite(k, RECT{ 0, 0, k.canvas_w, k.canvas_h });
     bool any = false;
     for (uint32_t p : k.comp)
@@ -4696,6 +4730,7 @@ void GoToFrame(Sketch &k, int i)
 void FilmButton(Sketch &k, int which)
 {
     Film &f = *k.film;
+    if (f.picking && (which == FB_NEXT || which == FB_ALL)) return; /* no frame is being drawn on */
     switch (which) {
     case FB_PLAY:
         if (k.playing) {
@@ -5532,6 +5567,7 @@ extern "C" BOOL SketchRun(HWND owner, int tool, COLORREF paper, BOOL from_clipbo
     result->png = nullptr;
     result->width = result->height = 0;
     (void)paper; /* the board is white whatever the colour of the note */
+    g_private_copy = g_private_source && owner && g_private_source(GetAncestor(owner, GA_ROOT));
     HINSTANCE instance = GetModuleHandleW(nullptr);
     static bool registered = false;
     if (!registered) {

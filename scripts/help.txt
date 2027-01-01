@@ -11,6 +11,7 @@ Noted is a free note-taking app for Windows. It gives you sticky notes for the q
 - [Search](search.html) every page at once.
 - [Bring your notebooks over](import.html) from OneNote.
 - [Lock](locked-notes.html) private notes with a password.
+- [Ask your notes](ask-your-notes.html) a question, with an AI that runs on your PC.
 
 ## Carry it on a USB stick
 The portable version needs no installing. Open it from a USB stick and your notes go wherever you go: they are saved on the stick, not on the computer you borrow. See [how to set it up](install-and-remove.html#carry-your-notes-on-a-usb-stick).
@@ -249,6 +250,78 @@ Uninstall Noted from Windows **Settings > Apps**. Your notes stay in your own fo
 
 > That box cannot be undone. [Make a backup](backup.html) first if you are not sure.
 
+=== New in 1.2.0
+--- ask-your-notes | Ask your notes
+Type a question and get an answer taken from your own notes, with the pages it came from. The AI runs on your PC: your questions and notes are not sent anywhere.
+
+![The Ask your notes window](ask)
+!clip[Asking a question and opening the page the answer came from](ask-clip)
+
+## Get the AI
+It is not part of the download, because it is large.
+
+1. Open **File > Settings > Ask your notes**.
+2. Press **Get the AI (about 3.1 GB)**. This needs the internet once, and enough free disk space.
+3. When it has finished, it switches itself on.
+
+**Add picture reading (about 0.7 GB)** is an extra, for reading what is in your pictures.
+
+## Pictures without the extra
+You do not need it for printed words. Without it, Noted reads the text in your pictures with the text recognition built into Windows, on your PC. The extra also says what a drawing shows. If your Windows has no text recognition for your language, add one under **Settings > Time & language**.
+
+## The models
+- **Answers:** [Qwen3.5-4B](https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF), made by the Qwen team at Alibaba, in its smaller 4-bit form.
+- **Picture reading:** the picture part of the same model.
+- **Engine:** [llama.cpp](https://github.com/ggml-org/llama.cpp), which runs the model on your PC.
+
+## How fast it is
+Measured on a desktop PC with a 13th-generation Intel Core i5 processor and an NVIDIA GeForce RTX 4070 graphics card, with short test notes and small pictures:
+
+| What | With the graphics card | Processor only (6 cores) |
+| Starting the AI | about 6 seconds | about 5 seconds |
+| Answering a question | under 1 second | about 12 seconds |
+| Reading a picture with the AI | about 1 second | 8 to 12 seconds |
+| Reading a picture with Windows | under 1 second | under 1 second |
+
+The AI uses no more than 6 processor cores, so your PC stays free for other work. It has also been tried on a laptop with a 16-core, 22-thread processor and its own graphics card. Longer notes, larger pictures and older processors take longer.
+
+## Ask a question
+1. Choose **Home > Ask your notes**.
+2. Type your question and press **Ask**. The first answer takes longer while the AI starts.
+3. Click one of the pages under the answer to open it and check.
+
+> The AI can be wrong. Check anything that matters on the page it names.
+
+## What it reads
+- The text and tables of your notes, and words it can read in their pictures.
+- Not locked notes, even while they are open.
+- Not notes in the Trash.
+
+## Turn it off or remove it
+In **File > Settings > Ask your notes**, untick **Use the AI** to switch it off, or press **Remove the AI** to free the space. Your notes are not touched.
+
+--- picture-text | Copy the words from a picture
+Noted can read the words in a screenshot or a photo, so that you don't have to type them again.
+
+![Picture text is on the Insert tab](tab-insert)
+
+1. Click the picture in your note.
+2. Choose **Insert > Picture text**, or right-click the picture and choose **Copy text from picture**.
+3. Paste the words where you want them.
+
+It uses the text recognition built into Windows, on your PC. If Noted says there is none for your language, add one in Windows under **Settings > Time & language**.
+
+> Check the words after pasting: small or blurred text can be read wrongly.
+
+--- attached-files | Attached files
+Files that were attached to your OneNote pages can come into Noted when you [import them](import.html). Click the file's name in the note to open it.
+
+- Pictures, PDF, text, Word, Excel and PowerPoint files, sound and video open at once.
+- Programs and scripts are never run: Noted shows them in their folder.
+- For any other kind of file, Noted asks first. Only open it if you know where it came from.
+
+Attached files are part of your [backups](backup.html), in an **attachments** folder inside the backup folder.
+
 === Take notes
 --- take-notes | Write a note
 Click in the note and type. The **Home** tab has the everyday buttons.
@@ -271,9 +344,9 @@ You need the OneNote desktop app for Windows (the one that comes with Microsoft 
 2. In Noted, choose **File > Import > From OneNote**.
 3. Pick one notebook or all of them, including Quick Notes.
 
-Each notebook becomes a branch, each section a group, and each page a note, with sub-pages kept. Text, headings, lists, to-dos, tables, links and pictures come along.
+Each notebook becomes a branch, each section a group, and each page a note, with sub-pages kept. Text, headings, lists, to-dos, tables, links, pictures, drawings and [attached files](attached-files.html) come along.
 
-> Handwriting and attached files stay in OneNote, and each page says where they were. OneNote itself is not changed.
+> If a drawing, some handwriting or a file cannot be read, it stays in OneNote and the page says where it was. OneNote itself is not changed.
 
 Noted holds up to 500 notes. If something goes wrong, see [OneNote import problems](onenote-problems.html).
 
@@ -460,7 +533,7 @@ Noted does not upload or sync anything. You choose what leaves your PC.
 
 --- backup | Back up and restore
 ![The Backup buttons on the File tab](backup-buttons)
-Noted makes a backup once a day and keeps the latest 30.
+Noted makes a backup once a day and keeps the latest 30. Files attached to notes are kept in an **attachments** folder inside the backup folder: when you copy a backup somewhere else, copy that folder with it.
 
 - **File > Back up now** makes one at once.
 - **File > Backup folder** shows the backups.
@@ -511,11 +584,28 @@ A locked note is stored encrypted (AES-256) and stays hidden until you type your
 ![Choosing the password](lock)
 ![The Review tab holds the lock buttons](tab-review)
 
-1. Choose **Review > Password** and set your Noted password.
+1. Choose **Review > Password** and set your Noted password. It needs at least 8 characters, with a number and a special character. Longer is safer.
 2. **Write down the recovery code** that is shown, and keep it somewhere safe.
 3. Select a note and choose **Review > Lock**.
 
-**Unlock** opens locked notes. **Lock now** hides them again, and they also lock when you close the Noted window. Locked notes keep no version history.
+## Open and close
+- **Unlock** opens locked notes.
+- **Lock now** hides them again. They also lock when you close the Noted window, and when you lock Windows with `Win + L`.
+- While a note is shut, its title is hidden too. Its tags stay visible, so don't put anything private in a tag.
+- A link to a shut note does nothing until you unlock it.
+- Locked notes keep no version history.
+
+## Copying from a locked note
+Noted keeps what you copy from a locked note out of Windows' clipboard history and off your other devices, and removes it from the clipboard when you press `Win + L`. Other clipboard programs may not follow this, and what you paste elsewhere is no longer protected.
+
+## Change or remove the password
+- **Review > Password** changes it. The locked notes in your backups change with it.
+- **Review > Remove password** takes the lock off every note, in your backups too.
+- If a locked note is damaged, Noted shows you which one and asks whether to change the password for the others.
+- Deleting a locked note for good asks for the password, and removes it from the backups as well.
+
+## Older copies outside Noted
+Noted can only look after its own files. OneDrive, Windows File History and other backup or sync programs may keep older versions of a file, including a copy made **before** you locked a note or changed the password. If you keep your notes or backups in such a place, delete the old versions there.
 
 > Without the password or the recovery code, nobody can open a locked note, not even the author of Noted. See [Forgot your password](forgot-password.html).
 
@@ -582,7 +672,7 @@ Close it first: **File > Exit Noted**, or right-click its icon next to the clock
 - **"OneNote is not installed":** install the OneNote desktop app, sign in, and check that your notebooks appear in it.
 - **No notebooks listed:** open OneNote, wait until it has finished syncing, then try again.
 - **A section is missing:** sections locked with a password must be unlocked in OneNote first.
-- **Handwriting or files are missing:** those stay in OneNote. Each imported page says where they were.
+- **A drawing or a file is missing:** the ones Noted could not read stay in OneNote. Each imported page says where they were.
 - **Too many pages:** Noted holds up to 500 notes. Import one notebook at a time, or delete notes you don't need and empty the Trash.
 
 --- missing-notes | A note is missing

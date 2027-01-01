@@ -54,6 +54,9 @@ typedef struct {
 void SketchSetSettingsPath(const WCHAR *path);
 
 /* Modal. Returns TRUE with a PNG when the user chose Insert. */
+/* `source` tells whether the window the board is opened from shows a locked note; `mark` is then called with
+ * the clipboard open, on each copy. */
+void SketchSetPrivateSource(BOOL (*source)(HWND owner), void (*mark)(void));
 BOOL SketchRun(HWND owner, int tool, COLORREF paper, BOOL from_clipboard,
                SketchResult *result);
 BOOL SketchClipboardHasImage(void);

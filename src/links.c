@@ -376,3 +376,56 @@ void LinkCompleteAddress(const WCHAR *written, WCHAR *out, size_t capacity)
         wcsncpy_s(out, capacity, written, _TRUNCATE);
     }
 }
+
+/* Does the name end as a program or script does? Changes `name`. */
+BOOL LinkEndsAsProgram(WCHAR *name)
+{
+    static const WCHAR *risky[] = {
+        L".xlam", L".xlsb", L".rdp", L".website",
+        L".exe", L".com", L".bat", L".cmd", L".scr", L".pif", L".lnk", L".msi", L".msp",
+        L".mst", L".js", L".jse", L".vbs", L".vbe", L".wsf", L".wsh", L".ps1", L".psm1",
+        L".psd1", L".hta", L".cpl", L".jar", L".reg", L".dll", L".chm", L".url", L".inf",
+        L".scf", L".gadget", L".application", L".appref-ms", L".library-ms", L".search-ms",
+        L".settingcontent-ms", L".msc", L".xll", L".wll", L".docm", L".xlsm", L".pptm",
+        L".iso", L".img", L".vhd", L".vhdx", L".appx", L".msix", L".py", L".pyw", L".sh",
+        L".ade", L".adp", L".mde", L".mdb", L".diagcab", L".diagcfg", L".diagpkg", L".grp",
+        L".appinstaller", L".msixbundle", L".appxbundle", L".xla", L".xlm", L".ppam", L".dotm", L".xltm", L".wsc",
+        L".sct", L".xbap", L".msu", L".ppkg", L".theme", L".themepack"
+    };
+    /* Windows ignores trailing dots and spaces. */
+    WCHAR *end = name + wcslen(name);
+    while (end > name && (end[-1] == L'.' || end[-1] == L' ')) *--end = L'\0';
+    WCHAR *slash = name;
+    for (WCHAR *c = name; *c; ++c) {
+        if (*c == L'/' || *c == L'\\') slash = c;
+    }
+    WCHAR *colon = wcschr(slash, L':');
+    if (colon && colon != name + 1) *colon = L'\0'; /* an alternate data stream */
+    WCHAR *dot = wcsrchr(slash, L'.');
+    if (!dot) return FALSE;
+    for (size_t i = 0; i < _countof(risky); ++i) {
+        if (_wcsicmp(dot, risky[i]) == 0) return TRUE;
+    }
+    return FALSE;
+}
+
+BOOL LinkOpensAsData(const WCHAR *name)
+{
+    static const WCHAR *plain[] = {
+        L".png", L".jpg", L".jpeg", L".gif", L".bmp", L".tif", L".tiff", L".webp", L".heic",
+        L".pdf", L".txt", L".md", L".log", L".csv", L".docx", L".xlsx", L".pptx",
+        L".mp3", L".wav", L".m4a", L".ogg", L".flac", L".mp4", L".m4v", L".mov", L".avi", L".mkv", L".webm"
+    };
+    WCHAR kept[MAX_PATH];
+    if (wcslen(name) >= _countof(kept)) return FALSE;
+    wcscpy_s(kept, _countof(kept), name);
+    /* Windows ignores trailing dots and spaces. */
+    WCHAR *end = kept + wcslen(kept);
+    while (end > kept && (end[-1] == L'.' || end[-1] == L' ')) *--end = L'\0';
+    WCHAR *dot = wcsrchr(kept, L'.');
+    if (!dot) return FALSE;
+    for (size_t i = 0; i < _countof(plain); ++i) {
+        if (_wcsicmp(dot, plain[i]) == 0) return TRUE;
+    }
+    return FALSE;
+}

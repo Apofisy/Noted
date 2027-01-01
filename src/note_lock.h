@@ -49,8 +49,34 @@ BOOL NoteLockHasOld(const WCHAR *settings_path);
  * code. `plain` is allocated with malloc; the caller frees it. */
 BOOL NoteLockOpenWithOld(const WCHAR *settings_path, const WCHAR *text, const BYTE *sealed,
                          size_t length, BYTE **plain, size_t *plain_length);
+/* Removes the current password and its recovery code, and forgets the key. Only what is needed to
+ * check them is kept, among the older passwords, so that a note locked under them (in a backup, say)
+ * can still be opened. The caller unlocks and saves the notes first. */
+BOOL NoteLockRemovePassword(const WCHAR *settings_path);
+/* Keeps the present password's check data among the older ones, before a new password is set while some note
+ * stays sealed under the present one. Never writes over an older one: FALSE when all places are taken.
+ * `added` receives the name of the section written, empty when it was there already. */
+BOOL NoteLockKeepAsOld(const WCHAR *settings_path, WCHAR *added, size_t capacity);
+BOOL NoteLockCanKeepAsOld(const WCHAR *settings_path);
 BOOL NoteLockIsOpen(void);
 void NoteLockForget(void);
+#define NOTE_LOCK_KEY_BYTES 32
+/* A copy of the open key, so that old copies sealed with it can be opened after the key has changed.
+ * The caller zeroes it. */
+BOOL NoteLockExportKey(BYTE key[NOTE_LOCK_KEY_BYTES]);
+BOOL NoteLockOpenUsing(const BYTE key[NOTE_LOCK_KEY_BYTES], const BYTE *sealed, size_t length, BYTE **plain,
+                       size_t *plain_length);
+/* NULL when `password` may be chosen as a new password, otherwise what is wrong with it. */
+const WCHAR *NoteLockPasswordProblem(const WCHAR *password);
+/* With the clipboard open and just emptied or filled: keeps what is on it out of Windows' clipboard history
+ * and off other devices. */
+void NoteLockKeepOffHistory(void);
+/* The same, for text copied from a locked note, which is also marked as such. */
+void NoteLockMarkLockedCopy(void);
+/* Empties the clipboard if it still holds something copied from a locked note. FALSE if it could not. */
+BOOL NoteLockEmptyLockedCopy(HWND owner);
+/* Closes any password or recovery code box that is waiting for typing, as if Cancel was pressed. */
+void NoteLockCancelPrompts(void);
 
 /* Encrypted content starts with a fixed marker, so it can be told apart from
  * ordinary RTF when notes are loaded. */

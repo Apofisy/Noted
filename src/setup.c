@@ -25,7 +25,7 @@
 #endif
 
 #define APP_NAME L"Noted"
-#define APP_VERSION L"1.1.0"
+#define APP_VERSION L"1.2.0"
 #define APP_AUTHOR L"Apofisy"
 #define UNINSTALL_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Noted"
 #define RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
@@ -1022,6 +1022,24 @@ static BOOL DoUninstall(void)
             DeleteTree(data);
             g_data_left = GetFileAttributesW(data) != INVALID_FILE_ATTRIBUTES;
         }
+    }
+    /* Ask your notes is kept under the local folder: the models always go, what was read from the
+     * pictures goes with the notes. */
+    WCHAR local[MAX_PATH], ai[MAX_PATH], part[MAX_PATH + 16];
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH)) {
+        swprintf_s(ai, _countof(ai), L"%s\\Noted\\ai", local);
+        if (g_delete_data) {
+            DeleteTree(ai);
+            g_data_left = g_data_left || GetFileAttributesW(ai) != INVALID_FILE_ATTRIBUTES;
+        } else {
+            swprintf_s(part, _countof(part), L"%s\\engine", ai);
+            DeleteTree(part);
+            swprintf_s(part, _countof(part), L"%s\\models", ai);
+            DeleteTree(part);
+            RemoveDirectoryW(ai); /* only if nothing is left in it */
+        }
+        swprintf_s(part, _countof(part), L"%s\\Noted", local);
+        RemoveDirectoryW(part);
     }
     Progress(L"Done", 100);
     return TRUE;

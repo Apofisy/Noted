@@ -71,17 +71,23 @@ BOOL ShapesHasSelection(ShapeSet *set);
 void ShapesRenumberSteps(ShapeSet *set);
 /* How far down the lowest shape reaches (page coordinates), 0 when there are none. */
 int ShapesLowestBottom(ShapeSet *set);
+/* Puts imported drawings in their place, if any still wait for that. */
+void ShapesPlace(HWND editor, ShapeSet *set);
 /* The cursor over a rotate handle (a small circular arrow). */
 HCURSOR ShapesRotateCursor(void);
 /* New colour and/or width (0 = keep) for the selected shape. */
 BOOL ShapesStyleSelected(ShapeSet *set, COLORREF color, int width);
 BOOL ShapesAny(ShapeSet *set);
+/* TRUE when Copy would put shapes on the clipboard: one is picked, or all are. */
+BOOL ShapesPicked(ShapeSet *set);
 /* Right-click: selects the shape or floating picture under the screen point. Returns 1 for a picture, 2 for
  * another shape, 0 when there is none there. */
 int ShapesSelectAt(HWND editor, ShapeSet **set, POINT screen);
 /* The text form of all the shapes (free it with free()), and replacing the shapes with such a text.
  * Used to keep the shapes with a version of the note. */
 char *ShapesSerialize(ShapeSet *set);
+/* The whole text written to `file` (opened for reading and writing), or NULL if any of it was lost. */
+char *ShapesTextFrom(FILE *file);
 /* The picture files (names only) the shapes use; returns how many were written to `names`. */
 int ShapesPictureNames(ShapeSet *set, WCHAR names[][40], int capacity);
 void ShapesLoadText(ShapeSet **set, const char *text);
@@ -89,10 +95,12 @@ void ShapesLoadText(ShapeSet **set, const char *text);
 void ShapesFree(ShapeSet **set);
 /* Opens the picture editor (any angle, mirror, pick an area by colour) for the selected floating picture;
  * the result replaces it as a new picture file. Returns TRUE if the picture changed. */
-BOOL ShapesEditPicture(ShapeSet *set, HWND editor);
+BOOL ShapesEditPicture(ShapeSet **set, HWND editor);
+/* The file of the selected floating picture; FALSE when the selection is not a picture. */
+BOOL ShapesSelectedPictureFile(ShapeSet *set, WCHAR *path, size_t capacity);
 /* The selected picture is an animated GIF; it can be edited frame by frame. */
 BOOL ShapesSelectedIsAnimated(ShapeSet *set);
-BOOL ShapesEditFrames(ShapeSet *set, HWND editor);
+BOOL ShapesEditFrames(ShapeSet **set, HWND editor);
 
 /* Shapes follow the text: call this after the text of the editor changed. Each shape is tied to the
  * line it sits next to, and moves down or up with it. Returns TRUE if a shape moved. */

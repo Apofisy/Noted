@@ -3,15 +3,16 @@
 import React from 'react';
 import {AbsoluteFill, Audio, Composition, Img, Sequence, interpolate, registerRoot, spring, staticFile,
   useCurrentFrame, useVideoConfig, Easing} from 'remotion';
+import {Hunting, Found} from './Students';
 import script from '../public/narration.json';
 import recorded from '../public/rec/scenes.json';
 
 const FPS = 30;
 const TEAL = '#1f8f80', DEEP = '#0c4a43', INK = '#14222b', CREAM = '#fff9e3', NOTE = '#ffe77a';
 const FONT = '"Segoe UI Variable Display", "Segoe UI", sans-serif';
-const LEAD = 9, TAIL = 20; // frames of quiet before and after each sentence
+const LEAD = 7, TAIL = 17; // frames of quiet before and after each sentence
 
-const lengths = script.scenes.map((s) => Math.round(s.seconds * FPS) + LEAD + TAIL + (s.id === 'intro' || s.id === 'end' ? 30 : 0));
+const lengths = script.scenes.map((s) => Math.round(s.seconds * FPS) + LEAD + TAIL + (s.id === 'intro' || s.id === 'end' || s.id === 'found' ? 30 : 0));
 const starts = lengths.map((_, i) => lengths.slice(0, i).reduce((a, b) => a + b, 0));
 const TOTAL = lengths.reduce((a, b) => a + b, 0);
 
@@ -118,16 +119,16 @@ const Title = ({end}) => {
   const logo = useIn(4, 10), a = useIn(14), b = useIn(22), c = useIn(34);
   return (
     <AbsoluteFill style={{background: `radial-gradient(circle at 50% 35%, ${TEAL}, ${DEEP})`, fontFamily: FONT}}>
-      <Sticky x={130} y={110} size={220} angle={-9} colour={NOTE} delay={10}>call mum ☎</Sticky>
-      <Sticky x={1580} y={150} size={200} angle={8} colour="#c9f0e8" delay={16}>[✓] tickets</Sticky>
-      <Sticky x={190} y={720} size={190} angle={7} colour="#ffd1dc" delay={22}>lemon cake!</Sticky>
+      <Sticky x={130} y={110} size={220} angle={-9} colour={NOTE} delay={10}>exam Friday!</Sticky>
+      <Sticky x={1580} y={150} size={200} angle={8} colour="#c9f0e8" delay={16}>[✓] essay</Sticky>
+      <Sticky x={190} y={720} size={190} angle={7} colour="#ffd1dc" delay={22}>cite Smith!</Sticky>
       <Sticky x={1540} y={690} size={240} angle={-6} colour={NOTE} delay={28}>idea ✨</Sticky>
       <div style={{position: 'absolute', top: 190, width: '100%', textAlign: 'center'}}>
         <Img src={staticFile('logo.png')} style={{width: 300, transform: `scale(${logo}) rotate(${(1 - logo) * -25}deg)`}} />
         <div style={{fontSize: end ? 92 : 150, fontWeight: 800, color: '#fff', letterSpacing: -3, marginTop: 10,
           opacity: a, transform: `translateY(${(1 - a) * 50}px)`}}>{end ? 'Free and open source' : 'Noted'}</div>
         <div style={{fontSize: 44, color: CREAM, opacity: b, transform: `translateY(${(1 - b) * 30}px)`}}>
-          {end ? 'Download Noted for Windows' : 'Sticky notes and a notebook for Windows'}
+          {end ? 'Download Noted for Windows' : 'Sticky notes and a notebook for your studies'}
         </div>
         {end && <div style={{display: 'inline-block', marginTop: 42, padding: '18px 44px', borderRadius: 60,
           background: NOTE, color: INK, fontSize: 40, fontWeight: 700, transform: `scale(${c})`}}>github.com/Apofisy/Noted</div>}
@@ -245,7 +246,7 @@ const Pinned = ({length}) => {
         {/* some other program, opening over the desktop */}
         <div style={{position: 'absolute', left: 500, top: 260 + (1 - work) * 900, width: 940, height: 650, background: '#fff',
           borderRadius: 14, boxShadow: '0 40px 80px rgba(0,0,0,.4)', overflow: 'hidden'}}>
-          <div style={{height: 52, background: '#e8ecef', fontSize: 22, color: '#4a5560', padding: '12px 22px'}}>Quarterly report</div>
+          <div style={{height: 52, background: '#e8ecef', fontSize: 22, color: '#4a5560', padding: '12px 22px'}}>Thesis draft: chapter 3</div>
           <div style={{padding: '44px 60px'}}>
             <div style={{height: 34, width: 420, background: '#cdd5dc', borderRadius: 8, marginBottom: 40}} />
             {[760, 800, 710, 780, 420, 0, 790, 740, 800, 530].map((w, i) => (
@@ -265,6 +266,8 @@ const Pinned = ({length}) => {
 
 const Body = ({id, length}) => {
   switch (id) {
+    case 'hunting': return <Hunting length={length} />;
+    case 'found': return <Found length={length} />;
     case 'intro': return <Title />;
     case 'end': return <Title end />;
     case 'overview': return <Centre><Window scene="overview" width={1260} length={length} to={[0, 130, 1280]} move={[0.35, 0.9]} /></Centre>;
@@ -301,15 +304,15 @@ const Body = ({id, length}) => {
 
 const Scene = ({scene, length}) => {
   const f = useCurrentFrame();
-  const card = scene.id === 'intro' || scene.id === 'end';
+  const card = ['hunting', 'found', 'intro', 'end'].includes(scene.id); // these bring their own headline
   const night = scene.id === 'code';
   const fade = interpolate(f, [0, 9], [0, 1], {extrapolateRight: 'clamp'});
   return (
-    <AbsoluteFill style={{opacity: scene.id === 'intro' ? 1 : fade}}>
+    <AbsoluteFill style={{opacity: scene.id === 'hunting' ? 1 : fade}}>
       <Backdrop dark={night} />
       <Body id={scene.id} length={length} />
       {!card && <Heading title={scene.title} sub={scene.sub} dark={night} />}
-      {f < length && <Caption text={scene.say} seconds={scene.seconds} />}
+      {f < length && <Caption text={scene.caption || scene.say} seconds={scene.seconds} />}
       <Sequence from={LEAD}><Audio src={staticFile(`voice/${scene.id}.wav`)} /></Sequence>
     </AbsoluteFill>
   );

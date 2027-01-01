@@ -8,9 +8,9 @@ import time
 import notedwin as n
 import record as r
 
-NOTES = (("lemon", "IDM_COLOR_PINK", 380, 300),
-         ("Lisbon", "IDM_COLOR_CREAM", 420, 560),
-         ("pump", "IDM_COLOR_BLUE", 460, 420))
+NOTES = (("timetable", "IDM_COLOR_PINK", 380, 300),
+         ("revision", "IDM_COLOR_CREAM", 420, 560),
+         ("supervisor", "IDM_COLOR_BLUE", 460, 420))
 
 
 def main():

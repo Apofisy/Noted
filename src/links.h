@@ -38,6 +38,11 @@ BOOL LinkIsBare(const WCHAR *text, LONG length, WCHAR *target, size_t capacity);
  * (HYPERLINK "address" words) gives its address. Anything else is copied as it is. */
 void LinkCompleteAddress(const WCHAR *written, WCHAR *out, size_t capacity);
 
+/* Does a file name end as a program or script does? Changes `name`. */
+BOOL LinkEndsAsProgram(WCHAR *name);
+/* TRUE for a file that is safe to open without asking: a picture, PDF, text, ordinary Office file, sound or film. */
+BOOL LinkOpensAsData(const WCHAR *name);
+
 #ifdef __cplusplus
 }
 #endif

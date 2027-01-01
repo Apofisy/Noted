@@ -741,6 +741,56 @@ static void CellSpan(const char *s, const RtfRow *x, int cell, size_t *from, siz
     *mark = m;
 }
 
+/* Of a cell's content without its words, only the formatting: the cells after it may rely on it. */
+static void PutFormatting(Bytes *b, const char *s, size_t from, size_t mark)
+{
+    Token k;
+    for (size_t at = from; at < mark;) {
+        at = NextToken(s, mark, at, &k);
+        if (k.end == k.begin) break;
+        BOOL keep = k.kind == '{' || k.kind == '}' ||
+                    (k.kind == 'w' && strcmp(k.name, "line") && strcmp(k.name, "tab") && strcmp(k.name, "par") &&
+                     strcmp(k.name, "u"));
+        if (keep) Put(b, s + k.begin, k.end - k.begin);
+    }
+}
+
+/* The formatting words that stay in force after a piece of content: those outside any group of its own. */
+static void PutState(Bytes *b, const char *s, size_t from, size_t mark)
+{
+    Token k;
+    int depth = 0;
+    for (size_t at = from; at < mark;) {
+        at = NextToken(s, mark, at, &k);
+        if (k.end == k.begin) break;
+        if (k.kind == '{') ++depth;
+        else if (k.kind == '}') --depth;
+        else if (k.kind == 'w' && depth == 0 && strcmp(k.name, "line") && strcmp(k.name, "tab") &&
+                 strcmp(k.name, "par") && strcmp(k.name, "u")) {
+            Put(b, s + k.begin, k.end - k.begin);
+            if (s[k.end - 1] != ' ') PutS(b, " ");
+        }
+    }
+}
+
+/* The content of cell `to` of row `x` when the row above it, whose cell `from_cell` holds the words of the
+ * merged block, is deleted. The words come down in a group of their own, with the \cell mark inside so
+ * that their alignment holds, and what the cells after them had in force is set again afterwards. */
+static void PutMoved(Bytes *b, const char *s, const RtfRow *above, int from_cell, const RtfRow *x, int to)
+{
+    size_t from, mark;
+    PutS(b, "{\\pard\\intbl\\b0\\i0\\ulnone\\strike0 ");
+    for (int c = 0; c < from_cell; ++c) {
+        CellSpan(s, above, c, &from, &mark);
+        PutState(b, s, from, mark);
+    }
+    CellSpan(s, above, from_cell, &from, &mark);
+    Put(b, s + from, mark - from);
+    PutS(b, "\\cell }");
+    CellSpan(s, x, to, &from, &mark);
+    PutState(b, s, from, mark);
+}
+
 /* The merge or unmerge of the cursor's cell, upwards or downwards, written into `out`. */
 static BOOL MergeRows(Bytes *out, const char *s, const RtfRow *rows, int count, const TableData *texts, int action,
                       int row, int col, int *caret_row, int *caret_col)
@@ -814,15 +864,7 @@ static BOOL MergeRows(Bytes *out, const char *s, const RtfRow *rows, int count, 
             /* its words have moved: only the formatting stays, for the cells after it */
             size_t from, mark;
             CellSpan(s, x, i, &from, &mark);
-            Token k;
-            for (size_t at = from; at < mark;) {
-                at = NextToken(s, mark, at, &k);
-                if (k.end == k.begin) break;
-                BOOL keep = k.kind == '{' || k.kind == '}' ||
-                            (k.kind == 'w' && strcmp(k.name, "line") && strcmp(k.name, "tab") &&
-                             strcmp(k.name, "par") && strcmp(k.name, "u"));
-                if (keep) Put(&content[i], s + k.begin, k.end - k.begin);
-            }
+            PutFormatting(&content[i], s, from, mark);
             PutS(&content[i], "\\cell ");
         }
         PutRow(out, s, x, marks, content);
@@ -1205,12 +1247,18 @@ BOOL TableEdit(HWND editor, int action)
             } else if (action == TABLE_DELETE_ROW) {
                 if (r == row + 1) { /* a block that started on the deleted row now starts here */
                     int marks[MAX_COLS];
+                    Bytes moved[MAX_COLS]; /* the block's words were in the deleted row: they come down */
+                    memset(moved, 0, sizeof(moved));
                     for (int i = 0; i < x->count; ++i) {
                         int j = SameCell(&parsed[row], x, i);
                         marks[i] = (CellFlags(s, x, i) & CELL_BELOW) && j >= 0 &&
                                    (CellFlags(s, &parsed[row], j) & CELL_TOP) ? CELL_TOP : -1;
+                        if (marks[i] != CELL_TOP) continue;
+                        PutMoved(&moved[i], s, &parsed[row], j, x, i);
+                        if (moved[i].failed) out.failed = TRUE;
                     }
-                    PutRow(&out, s, x, marks, NULL);
+                    PutRow(&out, s, x, marks, moved);
+                    for (int i = 0; i < x->count; ++i) free(moved[i].data);
                 } else if (r != row) {
                     Put(&out, s + x->begin, x->end - x->begin);
                 }
@@ -1962,6 +2010,24 @@ LONG TableTextRange(HWND editor, LONG from, LONG to, WCHAR *out)
     out[count] = L'\0';
     free(text);
     return count;
+}
+
+LONG TableTextCellLines(HWND editor, LONG length, WCHAR *out)
+{
+    LONG got = TableTextRange(editor, 0, length, out);
+    LONG all = 0;
+    WCHAR *raw = got > 0 ? RawText(editor, &all) : NULL;
+    if (!raw) return got;
+    int depth = 0; /* a row starts with U+FFF9 and ends with U+FFFB, each followed by \r */
+    for (LONG i = 0; i < got && i < all; ++i) {
+        if (raw[i] == 0xFFF9) ++depth;
+        else if (raw[i] == 0xFFFB && depth) --depth;
+        else if (depth && (raw[i] == L'\r' || raw[i] == L'\v') && i && raw[i - 1] != 0xFFF9 && raw[i - 1] != 0xFFFB) {
+            out[i] = L' ';
+        }
+    }
+    free(raw);
+    return got;
 }
 
 void TableLeave(HWND editor)

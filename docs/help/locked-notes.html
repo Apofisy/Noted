@@ -33,6 +33,11 @@
 <li><a href="sticky-notes.html">Sticky notes</a></li>
 <li><a href="install-and-remove.html">Install, update or remove</a></li>
 </ul></details>
+<details><summary>New in 1.2.0</summary><ul>
+<li><a href="ask-your-notes.html">Ask your notes</a></li>
+<li><a href="picture-text.html">Copy the words from a picture</a></li>
+<li><a href="attached-files.html">Attached files</a></li>
+</ul></details>
 <details><summary>Take notes</summary><ul>
 <li><a href="take-notes.html">Write a note</a></li>
 <li><a href="import.html">Import your notes</a></li>
@@ -83,13 +88,31 @@
     <h1>Locked notes</h1>
     <p>A locked note is stored encrypted (AES-256) and stays hidden until you type your password.</p>
 <figure><a href="media/lock.png"><img src="media/lock.png" width="382" height="246" alt="Choosing the password" loading="lazy"></a><figcaption>Choosing the password</figcaption></figure>
-<figure><a href="media/tab-review.png"><img src="media/tab-review.png" width="1000" height="168" alt="The Review tab holds the lock buttons" loading="lazy"></a><figcaption>The Review tab holds the lock buttons</figcaption></figure>
+<figure><a href="media/tab-review.png"><img src="media/tab-review.png" width="1001" height="168" alt="The Review tab holds the lock buttons" loading="lazy"></a><figcaption>The Review tab holds the lock buttons</figcaption></figure>
 <ol>
-<li>Choose <strong>Review &gt; Password</strong> and set your Noted password.</li>
+<li>Choose <strong>Review &gt; Password</strong> and set your Noted password. It needs at least 8 characters, with a number and a special character. Longer is safer.</li>
 <li><strong>Write down the recovery code</strong> that is shown, and keep it somewhere safe.</li>
 <li>Select a note and choose <strong>Review &gt; Lock</strong>.</li>
 </ol>
-<p><strong>Unlock</strong> opens locked notes. <strong>Lock now</strong> hides them again, and they also lock when you close the Noted window. Locked notes keep no version history.</p>
+<h2 id="open-and-close">Open and close</h2>
+<ul>
+<li><strong>Unlock</strong> opens locked notes.</li>
+<li><strong>Lock now</strong> hides them again. They also lock when you close the Noted window, and when you lock Windows with <kbd>Win + L</kbd>.</li>
+<li>While a note is shut, its title is hidden too. Its tags stay visible, so don't put anything private in a tag.</li>
+<li>A link to a shut note does nothing until you unlock it.</li>
+<li>Locked notes keep no version history.</li>
+</ul>
+<h2 id="copying-from-a-locked-note">Copying from a locked note</h2>
+<p>Noted keeps what you copy from a locked note out of Windows' clipboard history and off your other devices, and removes it from the clipboard when you press <kbd>Win + L</kbd>. Other clipboard programs may not follow this, and what you paste elsewhere is no longer protected.</p>
+<h2 id="change-or-remove-the-password">Change or remove the password</h2>
+<ul>
+<li><strong>Review &gt; Password</strong> changes it. The locked notes in your backups change with it.</li>
+<li><strong>Review &gt; Remove password</strong> takes the lock off every note, in your backups too.</li>
+<li>If a locked note is damaged, Noted shows you which one and asks whether to change the password for the others.</li>
+<li>Deleting a locked note for good asks for the password, and removes it from the backups as well.</li>
+</ul>
+<h2 id="older-copies-outside-noted">Older copies outside Noted</h2>
+<p>Noted can only look after its own files. OneDrive, Windows File History and other backup or sync programs may keep older versions of a file, including a copy made <strong>before</strong> you locked a note or changed the password. If you keep your notes or backups in such a place, delete the old versions there.</p>
 <p class="tip">Without the password or the recovery code, nobody can open a locked note, not even the author of Noted. See <a href="forgot-password.html">Forgot your password</a>.</p>
     <div class="pager"><a href="reminders.html">← Reminders</a><a class="next" href="trash-and-history.html">Trash and history →</a></div>
   </main>

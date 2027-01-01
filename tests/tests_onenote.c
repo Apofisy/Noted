@@ -108,6 +108,86 @@ static void TestHierarchy(void)
     CHECK(!OneNoteParseHierarchy(L"<nothing/>", &list));
 }
 
+/* A page's own look: faces, sizes and colours from its styles, filled cells, blank lines, and a table
+ * too wide for a note. */
+static void TestLook(void)
+{
+    static const WCHAR xml[] =
+        L"<one:Page xmlns:one=\"http://schemas.microsoft.com/office/onenote/2013/onenote\" ID=\"{P}\">"
+        L"<one:QuickStyleDef index=\"1\" name=\"p\" font=\"Calibri\" fontSize=\"11.0\" fontColor=\"#595959\"/>"
+        L"<one:Outline><one:OEChildren>"
+        L"<one:OE quickStyleIndex=\"1\"><one:T style=\"font-family:Arial\"><![CDATA[own face "
+        L"<span style='mso-highlight:yellow;font-size:14.0pt'>marked</span>]]></one:T></one:OE>"
+        L"<one:OE quickStyleIndex=\"1\"/>"
+        L"<one:OE><one:T><![CDATA[parent]]></one:T><one:OEChildren><one:OE><one:T><![CDATA[kid-one]]></one:T></one:OE>"
+        L"</one:OEChildren><one:OEChildren><one:OE><one:T><![CDATA[kid-two]]></one:T></one:OE></one:OEChildren></one:OE>"
+        L"<one:OE><one:List><one:Number numberSequence=\"0\" numberFormat=\"##.\" text=\"5.\"/></one:List>"
+        L"<one:T><![CDATA[fifth-step]]></one:T></one:OE>"
+        L"<one:OE><one:Table><one:Columns><one:Column index=\"0\" width=\"900\"/><one:Column index=\"1\" width=\"900\"/>"
+        L"</one:Columns><one:Row><one:Cell shadingColor=\"#1F4E79\"><one:OEChildren><one:OE><one:T><![CDATA[a]]></one:T>"
+        L"</one:OE></one:OEChildren></one:Cell><one:Cell><one:OEChildren><one:OE><one:T><![CDATA[b]]></one:T></one:OE>"
+        L"</one:OEChildren></one:Cell></one:Row></one:Table></one:OE>"
+        L"</one:OEChildren></one:Outline></one:Page>";
+    WCHAR title[64];
+    int ink = 0, files = 0;
+    char *rtf = OneNotePageToRtf(xml, title, _countof(title), &ink, &files);
+    CHECK(rtf != NULL);
+    if (!rtf) return;
+    CHECK(strstr(rtf, "Arial;}") && strstr(rtf, "Calibri;}"));
+    CHECK(strstr(rtf, "kid-one") && strstr(rtf, "kid-two"));       /* both groups of sub-lines */
+    CHECK(strstr(rtf, "\\pnstart5"));                              /* OneNote's own step number is kept */
+    CHECK(strstr(rtf, "\\highlight") && strstr(rtf, "\\fs28"));
+    CHECK(strstr(rtf, "\\red89\\green89\\blue89;"));
+    CHECK(strstr(rtf, "\\clcbpat") && strstr(rtf, "\\red31\\green78\\blue121;"));
+    CHECK(strstr(rtf, "\\cellx4800") && strstr(rtf, "\\cellx9600")); /* 1800 points wide, brought down to fit */
+    CHECK(strstr(rtf, "\\fs22 \\par "));                             /* the blank line */
+    free(rtf);
+}
+
+/* Text copied from OneNote comes as HTML only: it must keep its looks, lists and every table. */
+static void TestPaste(void)
+{
+    static const char html[] =
+        "Version:1.0\r\n<html><head><meta name=ProgId content=OneNote.File><style>p {x}</style></head>\r\n"
+        "<body lang=en-GB style='font-family:Aptos;font-size:11.0pt'>\r\n<!--StartFragment-->\r\n"
+        "<p style='margin:0in'><span style='font-weight:bold;color:#FF0000'>Heading&nbsp;one</span></p>\r\n"
+        "<p style='margin:0in;color:#E2E2E2'>pale words</p>\r\n"
+        "<table><tr><td style='background-color:#215E99;width:1.0in'><p><span style='color:white'>Head</span></p></td>"
+        "<td style='width:2.0in'><ul><li><span style='font-family:Calibri;\r\n font-size:9.0pt'>first item</span></li>"
+        "<li><span style='background:yellow'>second</span></li></ul></td></tr></table>\r\n"
+        "<p>between</p>\r\n<table><tr><td>a</td><td>b</td></tr><tr><td colspan=2>wide</td></tr></table>\r\n"
+        "<!--EndFragment--></body></html>";
+    HtmlPasteInfo info;
+    char *rtf = HtmlToNoteRtf(html, sizeof(html) - 1, 9000, &info);
+    CHECK(rtf != NULL && info.has_table && info.text_outside_table && info.from_onenote);
+    if (!rtf) return;
+    CHECK(strstr(rtf, "Aptos;}") && strstr(rtf, "Calibri;}"));
+    CHECK(strstr(rtf, "\\red255\\green0\\blue0;") && strstr(rtf, "\\red255\\green255\\blue0;"));
+    CHECK(strstr(rtf, "\\red33\\green94\\blue153;"));       /* the cell's fill */
+    CHECK(strstr(rtf, "\\red255\\green255\\blue255;"));     /* white letters stay on the dark cell */
+    CHECK(strstr(rtf, "{\\f3\\fs22 pale words}"));          /* pale ones on the page do not */
+    CHECK(strstr(rtf, "\\fs18") && strstr(rtf, "Heading one") && !strstr(rtf, "p {x}"));
+    LoadLibraryW(L"Msftedit.dll");
+    HWND editor = CreateWindowExW(0, L"RICHEDIT50W", L"", WS_POPUP | ES_MULTILINE, 0, 0, 700, 500, NULL, NULL,
+                                  GetModuleHandleW(NULL), NULL);
+    Reader reader = { rtf, strlen(rtf), 0 };
+    EDITSTREAM stream = { (DWORD_PTR)&reader, 0, ReadRtf };
+    SendMessageW(editor, EM_STREAMIN, SF_RTF, (LPARAM)&stream);
+    CHECK(stream.dwError == 0);
+    LONG head = Find(editor, L"Head\0"), item = Find(editor, L"first item"), between = Find(editor, L"between"),
+         wide = Find(editor, L"wide");
+    CHECK(item > 0 && between > item && wide > between && head >= 0);
+    DestroyWindow(editor);
+    free(rtf);
+    CHECK(HtmlToNoteRtf("<html><body><img src='http://x/y.png'></body></html>", 51, 9000, &info) == NULL);
+    /* code editors keep indentation with "white-space: pre" rather than <pre> */
+    static const char code[] = "<html><body><!--StartFragment--><div style='white-space: pre;'><div><span>def f():</span></div>"
+                               "<div><span>    </span><span>return 1</span></div></div><!--EndFragment--></body></html>";
+    rtf = HtmlToNoteRtf(code, sizeof(code) - 1, 9000, &info);
+    CHECK(rtf && strstr(rtf, "    }") && strstr(rtf, "return 1"));
+    free(rtf);
+}
+
 static void TestPage(void)
 {
     WCHAR title[256];
@@ -138,7 +218,7 @@ static void TestPage(void)
     CHARRANGE at = { agenda + 1, agenda + 2 };
     SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&at);
     SendMessageW(editor, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&format);
-    CHECK((format.dwEffects & CFE_BOLD) && format.yHeight == 400);
+    CHECK((format.dwEffects & CFE_BOLD) && format.yHeight == 320); /* the size OneNote gave it */
     /* red bold text */
     LONG red = Find(editor, L"red bold");
     at.cpMin = red + 1;
@@ -185,11 +265,56 @@ static void TestPage(void)
     CHECK(OneNotePageToRtf(L"not xml", title, _countof(title), NULL, NULL) == NULL);
 }
 
+static BOOL KeepForTest(const WCHAR *path, const WCHAR *name, WCHAR *kept, size_t capacity)
+{
+    if (wcscmp(path, L"C:\\cache\\1.bin") != 0) return FALSE;
+    wcscpy_s(kept, capacity, name);
+    return TRUE;
+}
+
+static void TestDarkPaste(void)
+{
+    /* near-white words on near-black, as copied from a dark web page into OneNote */
+    static const WCHAR *xml =
+        L"<one:Page xmlns:one=\"x\"><one:Outline><one:OEChildren><one:OE style=\"color:#EAEEF2\">"
+        L"<one:T><![CDATA[<span style='background:#0B0C0D'>night words</span>]]></one:T>"
+        L"</one:OE></one:OEChildren></one:Outline></one:Page>";
+    WCHAR title[64];
+    char *rtf = OneNotePageToRtf(xml, title, _countof(title), NULL, NULL);
+    const char *words = rtf ? strstr(rtf, "night words") : NULL;
+    CHECK(rtf && strstr(rtf, "\\red234\\green238\\blue242"));
+    while (words && words > rtf && *words != '{') --words;
+    CHECK(words && strstr(words, "\\cf") && strstr(words, "\\highlight"));
+    free(rtf);
+}
+
+static void TestAttachments(void)
+{
+    static const WCHAR *xml =
+        L"<one:Page xmlns:one=\"x\"><one:Outline><one:OEChildren>"
+        L"<one:OE><one:InsertedFile pathCache=\"C:\\cache\\1.bin\" preferredName=\"lock guide.pdf\"/></one:OE>"
+        L"<one:OE><one:InsertedFile pathCache=\"C:\\cache\\2.bin\" preferredName=\"gone.sh\"/></one:OE>"
+        L"</one:OEChildren></one:Outline></one:Page>";
+    WCHAR title[64];
+    int ink = 0, files = 0;
+    OneNoteSetFileKeeper(KeepForTest);
+    char *rtf = OneNotePageToRtf(xml, title, _countof(title), &ink, &files);
+    OneNoteSetFileKeeper(NULL);
+    CHECK(rtf && strstr(rtf, "noted-attachment:lock guide.pdf"));
+    CHECK(rtf && !strstr(rtf, "noted-attachment:gone.sh"));
+    CHECK(files == 1);
+    free(rtf);
+}
+
 int RunOneNoteTests(int *checks)
 {
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED); /* pictures in the control are decoded with WIC, as in Noted */
     TestHierarchy();
     TestPage();
+    TestLook();
+    TestPaste();
+    TestAttachments();
+    TestDarkPaste();
     *checks = g_checks;
     return g_failed;
 }

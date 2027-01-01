@@ -138,10 +138,10 @@ def record():
 
     # A believable notebook.
     for branch, group, pages in (
-            ("Home", "Recipes", (("Lemon cake", "Three lemons, two eggs, a cup of sugar."),
-                                 ("Ideas for the garden", "Herbs by the kitchen door."))),
-            ("Work", "Projects", (("Meeting with the printer", "Proofs are ready on Friday."),)),
-            ("Travel", "Trips", (("Packing for winter", "Warm socks and the blue scarf."),))):
+            ("PhD", "Thesis", (("Supervisor meeting", "Draft of chapter three by Friday."),)),
+            ("Campus", "Student life", (("Exam timetable", "Biology on Monday at 9, room B12."),)),
+            ("Biology", "Lectures", (("Lecture 6: Cells", "Mitochondria release energy. Chloroplasts catch light."),
+                                     ("Lecture 7: Photosynthesis", "Light reactions first, then the Calvin cycle.")))):
         named(h, I["NEW_TAG"], branch)
         named(h, I["NEW_GROUP"], group)
         for title, words in pages:
@@ -150,22 +150,22 @@ def record():
             time.sleep(0.5)
 
     # Lists that write themselves.
-    editor = new_page(h, "Weekend in Lisbon")
+    editor = new_page(h, "Biology revision plan")
     time.sleep(0.5)
     scene("lists", window)
     snap(4)
     style(2)
-    typed(editor, "Saturday\n")
-    typed(editor, "1. Walk up to the castle\nTram 28 through the old town\n\tbuy the 24-hour ticket\nsit on the left side\n\n")
-    typed(editor, "Lunch by the river\n\n")
+    typed(editor, "This week\n")
+    typed(editor, "1. Reread lecture 7\nMake flashcards\n\tlight reactions\nthe Calvin cycle\n\n")
+    typed(editor, "Past paper on Friday\n\n")
     style(2)
-    typed(editor, "Packing\n")
-    typed(editor, "[] Passport and tickets\nComfortable shoes\nCharger and adapter\n\n")
+    typed(editor, "Exam day\n")
+    typed(editor, "[] Student card\nTwo black pens\nCalculator\n\n")
     snap(10, wait=0.4)
 
     # A table: pick its size, fill it, colour the header.
     style(2)
-    n.type_text(editor, "Budget\n")
+    n.type_text(editor, "Lab results\n")
     time.sleep(0.5)
     scene("table", window)
     snap(4)
@@ -183,11 +183,11 @@ def record():
     time.sleep(1.2)
     current[0], current[1] = "table", window
     snap(4)
-    for word in ("What", "Where", "Cost"):
+    for word in ("Sample", "Light", "Oxygen"):
         n.command(I["BOLD"], wait=0.2)
         typed(editor, word)
         n.key(editor, 0x09, 0.2)
-    typed(editor, "Hotel\tBaixa\t2 nights\tFood\tEverywhere\t80 EUR\tTram\tAll day\t7 EUR")
+    typed(editor, "A\tBright\t24 ml\tB\tMedium\t17 ml\tC\tDark\t2 ml")
     snap(14, wait=0.4)
 
     # A code block.
@@ -201,14 +201,14 @@ def record():
     time.sleep(0.5)
     box = n.children(dialog, "RICHEDIT50W")[0]
     snap(4)
-    typed(box, "def greet(name):\n    # say hello\n    return f\"Hello, {name}!\"\n\nprint(greet(\"Noted\"))", every=3)
+    typed(box, "def mean(values):\n    # average of the readings\n    return sum(values) / len(values)\n\nprint(mean([24, 23, 25]))", every=3)
     snap(12, wait=0.4)
     n.post(dialog, 0x0010)
     time.sleep(0.8)
 
     # Drawing on a note.
-    editor = new_page(h, "How the pump works")
-    n.type_text(editor, "Water goes in on the left and out at the top.\n")
+    editor = new_page(h, "Experiment setup")
+    n.type_text(editor, "Light goes in on the left, oxygen comes out on the right.\n")
     time.sleep(0.6)
     scene("shapes", window)
     snap(6)
@@ -276,16 +276,18 @@ def record():
     search = [c for c in n.children(h, "Edit") if n.rect(c)[1] < n.rect(h)[1] + 250][0]
     scene("search", window)
     snap(6)
-    typed(search, "lemon", every=1)
+    typed(search, "photosynthesis", every=1)
+    time.sleep(0.8)
+    n.key(n.children(h, "SysListView32")[0], 0x24, 0.8)
     snap(14, wait=0.8)
     text_of(search, "")
     time.sleep(0.8)
 
-    # Back to the trip, popped out as a sticky note.
+    # Back to the revision plan, popped out as a sticky note.
     n.command(I["SEARCH"], wait=0.2)
     for x in others():
         n.post(x, 0x0100, 0x1B)
-    text_of(search, "Lisbon")
+    text_of(search, "revision")
     time.sleep(1.2)
     listing = n.children(h, "SysListView32")[0]
     n.key(listing, 0x24, 0.3)

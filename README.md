@@ -12,6 +12,10 @@ For people who want quick notes on the desktop and a real notebook behind them, 
 
 <img src="https://raw.githubusercontent.com/Apofisy/Noted/main/docs/screenshots/lists-demo.gif" alt="Lists and to-dos formatting themselves while typing" width="90%">
 
+<a href="https://apofisy.github.io/Noted/#tour"><img src="https://raw.githubusercontent.com/Apofisy/Noted/main/docs/video/poster.jpg" alt="Watch the two-minute tour of Noted" width="90%"></a>
+
+▶ [Watch the two-minute tour](https://apofisy.github.io/Noted/#tour)
+
 </div>
 
 ## Features
@@ -19,6 +23,8 @@ For people who want quick notes on the desktop and a real notebook behind them, 
 | | |
 |---|---|
 | 📓 **Notebook** | Organise pages into branches and groups, link them with `[[links]]`, search everything |
+| 💬 **Ask your notes** | Ask a question and get an answer from your own notes, by an AI that runs on your PC (optional download) |
+| 🔤 **Picture text** | Copy the words out of a screenshot or photo |
 | 📌 **Sticky notes** | Pop any page out onto your desktop |
 | ✅ **Lists and to-dos** | Numbered, lettered, bulleted and checklists that format as you type |
 | 📊 **Tables** | Merge, split and colour cells; import from and export to Excel or CSV |
@@ -27,7 +33,7 @@ For people who want quick notes on the desktop and a real notebook behind them, 
 | 🔒 **Locked notes** | Password protected, encrypted with AES-256 |
 | 💾 **Safe** | Automatic backups, version history and a Trash |
 | 🎞️ **GIFs** | Draw on a GIF while it plays, or edit it frame by frame |
-| 📥 **OneNote import** | Bring your notebooks with you |
+| 📥 **OneNote import** | Bring your notebooks with you, with drawings and attached files |
 | 🌍 **9 languages** | English, Deutsch, Español, Français, Italiano, Português, 简体中文, हिन्दी, Polski |
 
 ## Screenshots
@@ -42,7 +48,7 @@ For people who want quick notes on the desktop and a real notebook behind them, 
 
 ## Install
 
-Get it from the [latest release](https://github.com/Apofisy/Noted/releases/latest). Windows 10 or later. About 6 MB to download, about 10 MB installed.
+Get it from the [latest release](https://github.com/Apofisy/Noted/releases/latest). Windows 10 or later. About 7 MB to download, about 13 MB installed. The AI for Ask your notes is separate, see below.
 
 - **[Noted-Setup.exe](https://github.com/Apofisy/Noted/releases/latest/download/Noted-Setup.exe)** installs Noted for your user. No administrator needed.
 - **[Noted-Portable.exe](https://github.com/Apofisy/Noted/releases/latest/download/Noted-Portable.exe)** runs without installing and keeps your notes in a `Noted-Data` folder beside it.
@@ -53,6 +59,16 @@ Get it from the [latest release](https://github.com/Apofisy/Noted/releases/lates
 ## Your notes stay yours
 
 Everything is stored on your PC, in `%APPDATA%\Noted` (or `Noted-Data` for the portable version). Nothing is uploaded and there is nothing to sign up for.
+
+## Ask your notes
+
+The AI is not part of Noted's download. Get it under **File > Settings > Ask your notes**, if you want it:
+
+- about 3.1 GB to download, plus 0.7 GB to read the words in pictures
+- recommended: a PC with 8 GB of memory or more
+- no graphics card needed, though one makes answers faster
+
+It is downloaded from Hugging Face and GitHub, and then runs on your PC. Each answer names the pages it came from, so you can check the details in one click.
 
 Forgot the password of your locked notes? Use your recovery code (**Review > Forgot password?**). Without the password or the recovery code, locked notes cannot be opened, so keep the code somewhere safe.
 

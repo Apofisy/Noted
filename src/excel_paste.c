@@ -1,4 +1,5 @@
 #include "excel_paste.h"
+#include "onenote.h"
 void TableStepOutside(HWND editor); /* tables.c */
 
 #include <ctype.h>
@@ -715,8 +716,8 @@ static void HStartCell(HParse *p, const char *tag, size_t tag_len, const CssRule
     p->cell_rs = TagAttr(tag, tag_len, "rowspan", value, sizeof(value)) ? atoi(value) : 1;
     if (p->cell_cs < 1) p->cell_cs = 1;
     if (p->cell_rs < 1) p->cell_rs = 1;
-    if (p->cell_col + p->cell_cs > H_MAX_COLS) p->cell_cs = H_MAX_COLS - p->cell_col;
-    if (p->cell_row + p->cell_rs > H_MAX_ROWS) p->cell_rs = H_MAX_ROWS - p->cell_row;
+    if (p->cell_cs > H_MAX_COLS - p->cell_col) p->cell_cs = H_MAX_COLS - p->cell_col;
+    if (p->cell_rs > H_MAX_ROWS - p->cell_row) p->cell_rs = H_MAX_ROWS - p->cell_row;
     p->cell_style = *td_style;
     if (TagAttr(tag, tag_len, "class", value, sizeof(value))) {
         for (size_t k = 0; k < rule_count; ++k) {
@@ -988,6 +989,54 @@ static BOOL TextIsTable(const WCHAR *text, size_t length)
     return has_tab && every_row;
 }
 
+/* Copied HTML with no rich text beside it (OneNote, web pages): pasted with its looks and every table in it.
+ * A web page's table on its own is left to the table paste below. */
+static BOOL PasteFormattedHtml(HWND editor)
+{
+    UINT html_format = RegisterClipboardFormatW(L"HTML Format");
+    UINT rtf_format = RegisterClipboardFormatW(L"Rich Text Format");
+    if (!html_format || !IsClipboardFormatAvailable(html_format) ||
+        (rtf_format && IsClipboardFormatAvailable(rtf_format)) || !OpenClipboard(editor)) {
+        return FALSE;
+    }
+    char *html = NULL;
+    size_t length = 0;
+    HANDLE data = HtmlFromExcel(html_format) ? NULL : GetClipboardData(html_format);
+    const char *locked = data ? (const char *)GlobalLock(data) : NULL;
+    if (locked) {
+        SIZE_T size = GlobalSize(data);
+        const char *stop = (const char *)memchr(locked, '\0', size);
+        length = stop ? (size_t)(stop - locked) : (size_t)size;
+        if (length && length <= 16u * 1024u * 1024u && (html = (char *)malloc(length)) != NULL) {
+            memcpy(html, locked, length);
+        }
+        GlobalUnlock(data);
+    }
+    CloseClipboard();
+    if (!html) return FALSE;
+    RECT text_rect;
+    SendMessageW(editor, EM_GETRECT, 0, (LPARAM)&text_rect);
+    HDC dc = GetDC(editor);
+    int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSX) : 0;
+    if (dc) ReleaseDC(editor, dc);
+    if (dpi <= 0) dpi = 96;
+    HtmlPasteInfo info;
+    char *rtf = HtmlToNoteRtf(html, length, MulDiv(text_rect.right - text_rect.left, 1440, dpi), &info);
+    free(html);
+    BOOL done = FALSE;
+    if (rtf && (info.from_onenote || !info.has_table || info.text_outside_table)) {
+        if (info.has_table) TableStepOutside(editor);
+        RtfStream input = { rtf, strlen(rtf), 0 };
+        EDITSTREAM stream = { 0 };
+        stream.dwCookie = (DWORD_PTR)&input;
+        stream.pfnCallback = ReadRtfStream;
+        SendMessageW(editor, EM_STREAMIN, SF_RTF | SFF_SELECTION, (LPARAM)&stream);
+        done = stream.dwError == 0;
+    }
+    free(rtf);
+    return done;
+}
+
 ExcelPasteResult TryPasteExcelTable(HWND editor)
 {
     ExcelPasteResult result = EXCEL_PASTE_FAILED;
@@ -999,6 +1048,7 @@ ExcelPasteResult TryPasteExcelTable(HWND editor)
     char *html_copy = NULL;
     size_t html_length = 0;
 
+    if (PasteFormattedHtml(editor)) return EXCEL_PASTE_INSERTED;
     if (!OpenClipboard(editor)) {
         return EXCEL_PASTE_NOT_TABLE;
     }

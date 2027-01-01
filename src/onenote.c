@@ -63,6 +63,18 @@ static WCHAR *Unescape(const WCHAR *from, const WCHAR *to)
                 else if (wcsncmp(p, L"&quot;", 6) == 0) code = L'"';
                 else if (wcsncmp(p, L"&apos;", 6) == 0) code = L'\'';
                 else if (wcsncmp(p, L"&nbsp;", 6) == 0) code = 0xA0;
+                else {
+                    static const struct { const WCHAR *name; WCHAR code; } more[] = {
+                        { L"&ndash;", 0x2013 }, { L"&mdash;", 0x2014 }, { L"&lsquo;", 0x2018 }, { L"&rsquo;", 0x2019 },
+                        { L"&ldquo;", 0x201C }, { L"&rdquo;", 0x201D }, { L"&hellip;", 0x2026 }, { L"&bull;", 0x2022 },
+                        { L"&copy;", 0xA9 }, { L"&reg;", 0xAE }, { L"&trade;", 0x2122 }, { L"&euro;", 0x20AC },
+                        { L"&pound;", 0xA3 }, { L"&middot;", 0xB7 }, { L"&times;", 0xD7 }, { L"&deg;", 0xB0 },
+                        { L"&rarr;", 0x2192 }, { L"&larr;", 0x2190 },
+                    };
+                    for (size_t i = 0; i < _countof(more); ++i) {
+                        if (wcsncmp(p, more[i].name, wcslen(more[i].name)) == 0) code = more[i].code;
+                    }
+                }
                 if (code && code <= 0xFFFF) {
                     out[n++] = (WCHAR)code;
                     p = semi + 1;
@@ -367,12 +379,16 @@ static void PutN(Out *o, const char *format, long long value)
 
 typedef struct {
     Out body;
-    COLORREF colors[64];
+    COLORREF colors[128];
     int color_count;
+    WCHAR fonts[64][LF_FACESIZE]; /* the faces used, after the three that are always there */
+    int font_count;
     WCHAR quick_styles[32][16]; /* QuickStyleDef names by index: "h1", "p", "code"... */
+    const XNode *quick_defs[32]; /* and their font, size and colours */
     WCHAR tag_kinds[64][32];    /* TagDef names by index ("To Do") */
     int ink, files;
     BOOL in_cell;
+    BOOL dark;                  /* writing on a dark cell, where light letters can be read */
 } Page;
 
 /* The colour table index of a colour (1 based). */
@@ -384,6 +400,29 @@ static int ColorIndex(Page *page, COLORREF color)
     if (page->color_count == (int)_countof(page->colors)) return 0;
     page->colors[page->color_count++] = color;
     return page->color_count;
+}
+
+/* The number in the font table of a face named in a style, "Calibri" or "'Segoe UI', sans-serif";
+ * 0 when it names nothing Windows would know, so the paragraph's own face stays. */
+static int FontIndex(Page *page, const WCHAR *name)
+{
+    while (*name == L' ' || *name == L'\'' || *name == L'"') ++name;
+    size_t length = wcscspn(name, L",;\"'");
+    while (length && name[length - 1] == L' ') --length;
+    if (!length || length >= LF_FACESIZE || name[0] == L'-') return 0; /* -apple-system and such */
+    WCHAR face[LF_FACESIZE];
+    wmemcpy(face, name, length);
+    face[length] = L'\0';
+    if (_wcsicmp(face, L"inherit") == 0 || _wcsnicmp(face, L"WordVisi", 8) == 0 ||
+        wcspbrk(face, L"{}\\")) {
+        return 0;
+    }
+    for (int i = 0; i < page->font_count; ++i) {
+        if (_wcsicmp(page->fonts[i], face) == 0) return i + 3;
+    }
+    if (page->font_count == (int)_countof(page->fonts)) return 0;
+    wcscpy_s(page->fonts[page->font_count], LF_FACESIZE, face);
+    return page->font_count++ + 3;
 }
 
 static void PutText(Out *o, const WCHAR *text, size_t length)
@@ -434,6 +473,10 @@ static BOOL ParseColor(const WCHAR *text, size_t length, COLORREF *color)
         { L"green", RGB(0, 128, 0) }, { L"lime", RGB(0, 255, 0) }, { L"aqua", RGB(0, 255, 255) },
         { L"fuchsia", RGB(255, 0, 255) }, { L"gray", RGB(128, 128, 128) }, { L"black", RGB(0, 0, 0) },
         { L"white", RGB(255, 255, 255) }, { L"orange", RGB(255, 165, 0) }, { L"purple", RGB(128, 0, 128) },
+        { L"whitesmoke", RGB(245, 245, 245) }, { L"silver", RGB(192, 192, 192) }, { L"maroon", RGB(128, 0, 0) },
+        { L"navy", RGB(0, 0, 128) }, { L"teal", RGB(0, 128, 128) }, { L"olive", RGB(128, 128, 0) },
+        { L"darkblue", RGB(0, 0, 139) }, { L"darkred", RGB(139, 0, 0) }, { L"darkgreen", RGB(0, 100, 0) },
+        { L"lightgray", RGB(211, 211, 211) }, { L"darkgray", RGB(169, 169, 169) }, { L"grey", RGB(128, 128, 128) },
     };
     for (size_t i = 0; i < _countof(names); ++i) {
         if (_wcsicmp(value, names[i].name) == 0) {
@@ -448,7 +491,25 @@ typedef struct {
     BOOL bold, italic, underline, strike, mono, sup, sub;
     int color, back;      /* colour table indexes, 0 none */
     int size;             /* half points, 0 = the paragraph's */
+    int font;             /* font table index, 0 = the note's */
+    int light;            /* a light ink put aside, for when something dark comes behind the letters */
 } Run;
+
+static int Brightness(COLORREF c) { return (GetRValue(c) * 299 + GetGValue(c) * 587 + GetBValue(c) * 114) / 1000; }
+
+/* Light letters (copied from a dark theme) could not be read on a note's light page: they become the usual
+ * ink, unless something dark is behind them. */
+static void KeepReadable(Page *page, Run *run)
+{
+    if (page->dark) return;
+    BOOL dark_behind = run->back && Brightness(page->colors[run->back - 1]) <= 140;
+    if (run->color && !dark_behind && Brightness(page->colors[run->color - 1]) > 200) {
+        run->light = run->color;
+        run->color = 0;
+    } else if (!run->color && dark_behind && (run->light || Brightness(page->colors[run->back - 1]) < 60)) {
+        run->color = run->light ? run->light : ColorIndex(page, RGB(255, 255, 255));
+    }
+}
 
 /* The parts of a CSS style="..." that a note can show. */
 static void ApplyCss(Page *page, Run *run, const WCHAR *css)
@@ -467,11 +528,10 @@ static void ApplyCss(Page *page, Run *run, const WCHAR *css)
                 wmemcpy(key, p, key_length);
                 key[key_length] = L'\0';
             }
-            WCHAR v[64] = L"";
-            if (value_length < _countof(v)) {
-                wmemcpy(v, value, value_length);
-                v[value_length] = L'\0';
-            }
+            WCHAR v[128] = L"";
+            size_t kept = value_length < _countof(v) ? value_length : _countof(v) - 1;
+            wmemcpy(v, value, kept);
+            v[kept] = L'\0';
             COLORREF color;
             if (_wcsicmp(key, L"font-weight") == 0) run->bold = wcsstr(v, L"bold") || _wtoi(v) >= 600;
             else if (_wcsicmp(key, L"font-style") == 0) run->italic = wcsstr(v, L"italic") != NULL;
@@ -479,15 +539,21 @@ static void ApplyCss(Page *page, Run *run, const WCHAR *css)
                 if (wcsstr(v, L"underline")) run->underline = TRUE;
                 if (wcsstr(v, L"line-through")) run->strike = TRUE;
             } else if (_wcsicmp(key, L"color") == 0 && ParseColor(value, value_length, &color)) {
-                run->color = color == RGB(0, 0, 0) ? 0 : ColorIndex(page, color);
-            } else if ((_wcsicmp(key, L"background") == 0 || _wcsicmp(key, L"background-color") == 0) &&
+                /* black and the near-blacks most web pages write with are the usual ink */
+                BOOL ink = GetRValue(color) < 100 && GetGValue(color) < 100 && GetBValue(color) < 100;
+                run->color = ink ? 0 : ColorIndex(page, color);
+                run->light = 0;
+            } else if ((_wcsicmp(key, L"background") == 0 || _wcsicmp(key, L"background-color") == 0 ||
+                        _wcsicmp(key, L"mso-highlight") == 0) &&
                        ParseColor(value, value_length, &color)) {
                 run->back = color == RGB(255, 255, 255) ? 0 : ColorIndex(page, color);
             } else if (_wcsicmp(key, L"font-size") == 0) {
                 double points = _wtof(v);
+                if (wcsstr(v, L"px")) points *= 0.75;
                 if (points >= 5.0 && points <= 96.0) run->size = (int)(points * 2.0 + 0.5);
             } else if (_wcsicmp(key, L"font-family") == 0) {
-                run->mono = wcsstr(v, L"Consolas") || wcsstr(v, L"Courier") || wcsstr(v, L"Mono");
+                int face = FontIndex(page, v);
+                if (face) run->font = face;
             } else if (_wcsicmp(key, L"vertical-align") == 0) {
                 run->sup = wcsstr(v, L"super") != NULL;
                 run->sub = wcsstr(v, L"sub") != NULL;
@@ -496,6 +562,7 @@ static void ApplyCss(Page *page, Run *run, const WCHAR *css)
         if (!end) break;
         p = end + 1;
     }
+    KeepReadable(page, run);
 }
 
 static void PutRun(Out *o, const Run *run, const WCHAR *text, size_t length)
@@ -506,7 +573,8 @@ static void PutRun(Out *o, const Run *run, const WCHAR *text, size_t length)
     if (run->italic) PutS(o, "\\i");
     if (run->underline) PutS(o, "\\ul");
     if (run->strike) PutS(o, "\\strike");
-    if (run->mono) PutS(o, "\\f1");
+    if (run->font) PutN(o, "\\f%lld", run->font);
+    else if (run->mono) PutS(o, "\\f1");
     if (run->sup) PutS(o, "\\super");
     if (run->sub) PutS(o, "\\sub");
     if (run->color) PutN(o, "\\cf%lld", run->color);
@@ -515,6 +583,16 @@ static void PutRun(Out *o, const Run *run, const WCHAR *text, size_t length)
     if (o->length && o->data[o->length - 1] != '{') PutS(o, " "); /* ends the last control word */
     PutText(o, text, length);
     PutS(o, "}");
+}
+
+static void LoosenSpaces(WCHAR *text)
+{
+    for (size_t i = 1; text[i]; ++i) {
+        if (text[i] == 0xA0 && text[i - 1] != L' ' && text[i - 1] != 0xA0 && text[i + 1] != L' ' &&
+            text[i + 1] != 0xA0) {
+            text[i] = L' ';
+        }
+    }
 }
 
 /* The HTML inside one <one:T>: spans with styles, links, line breaks. */
@@ -551,7 +629,7 @@ static void PutHtml(Page *page, const WCHAR *html, const Run *base)
                 }
             } else if (_wcsnicmp(p, L"</span", 6) == 0) {
                 if (depth > 0) --depth;
-            } else if (_wcsnicmp(p, L"<a ", 3) == 0 && !in_link) {
+            } else if (_wcsnicmp(p, L"<a", 2) == 0 && IsSpace(p[2]) && !in_link) {
                 const WCHAR *href = wcsstr(p, L"href=");
                 if (href && href < end) {
                     WCHAR quote = href[5];
@@ -581,6 +659,7 @@ static void PutHtml(Page *page, const WCHAR *html, const Run *base)
         while (*p && *p != L'<') ++p;
         WCHAR *text = Unescape(start, p);
         if (text) {
+            LoosenSpaces(text);
             PutRun(o, &stack[depth], text, wcslen(text));
             free(text);
         }
@@ -679,21 +758,11 @@ static void PutPictureMark(Out *o)
     PutRun(o, &run, text, wcslen(text));
 }
 
-static void PutImage(Page *page, const XNode *image)
+/* Takes over `bytes`. Sizes in points; 0 = from the picture itself. */
+static void PutPicture(Page *page, BYTE *bytes, size_t size, BOOL jpeg, BOOL png, BOOL emf, double width_pt,
+                       double height_pt, double widest)
 {
     Out *o = &page->body;
-    const XNode *data = Child(image, L"Data");
-    if (!data || !data->text) {
-        PutPictureMark(o);
-        return;
-    }
-    size_t size = 0;
-    BYTE *bytes = Base64(data->text, &size);
-    if (!bytes) return;
-    const WCHAR *format = Attr(image, L"format");
-    BOOL jpeg = format && (_wcsicmp(format, L"jpg") == 0 || _wcsicmp(format, L"jpeg") == 0);
-    BOOL png = format && _wcsicmp(format, L"png") == 0;
-    BOOL emf = format && _wcsicmp(format, L"emf") == 0;
     if (!jpeg && !png && !emf) {
         size_t png_size = 0;
         BYTE *converted = ToPng(bytes, size, &png_size);
@@ -707,10 +776,6 @@ static void PutImage(Page *page, const XNode *image)
         size = png_size;
         png = TRUE;
     }
-    /* the size it is shown at, in points */
-    const XNode *shown = Child(image, L"Size");
-    double width_pt = shown && Attr(shown, L"width") ? _wtof(Attr(shown, L"width")) : 0.0;
-    double height_pt = shown && Attr(shown, L"height") ? _wtof(Attr(shown, L"height")) : 0.0;
     long width_px = 0, height_px = 0;
     if (emf || !PixelSize(bytes, size, jpeg, &width_px, &height_px)) {
         width_px = width_pt > 0 ? (long)(width_pt * 96.0 / 72.0) : 200;
@@ -720,9 +785,9 @@ static void PutImage(Page *page, const XNode *image)
         width_pt = width_px * 72.0 / 96.0;
         height_pt = height_px * 72.0 / 96.0;
     }
-    if (width_pt > 480.0) { /* as wide as a note at most */
-        height_pt *= 480.0 / width_pt;
-        width_pt = 480.0;
+    if (width_pt > widest) {
+        height_pt *= widest / width_pt;
+        width_pt = widest;
     }
     PutS(o, emf ? "{\\pict\\emfblip" : jpeg ? "{\\pict\\jpegblip" : "{\\pict\\pngblip");
     PutN(o, "\\picw%lld", width_px);
@@ -746,8 +811,65 @@ static void PutImage(Page *page, const XNode *image)
     free(bytes);
 }
 
+static void PutImage(Page *page, const XNode *image)
+{
+    Out *o = &page->body;
+    const XNode *data = Child(image, L"Data");
+    if (!data || !data->text) {
+        PutPictureMark(o);
+        return;
+    }
+    size_t size = 0;
+    BYTE *bytes = Base64(data->text, &size);
+    if (!bytes) return;
+    const WCHAR *format = Attr(image, L"format");
+    BOOL jpeg = format && (_wcsicmp(format, L"jpg") == 0 || _wcsicmp(format, L"jpeg") == 0);
+    BOOL png = format && _wcsicmp(format, L"png") == 0;
+    BOOL emf = format && _wcsicmp(format, L"emf") == 0;
+    if (!format && size > 8) {
+        jpeg = bytes[0] == 0xFF && bytes[1] == 0xD8;
+        png = memcmp(bytes, "\x89PNG", 4) == 0;
+    }
+    /* the size it is shown at, in points */
+    const XNode *shown = Child(image, L"Size");
+    double width_pt = shown && Attr(shown, L"width") ? _wtof(Attr(shown, L"width")) : 0.0;
+    double height_pt = shown && Attr(shown, L"height") ? _wtof(Attr(shown, L"height")) : 0.0;
+    PutPicture(page, bytes, size, jpeg, png, emf, width_pt, height_pt, 480.0); /* as wide as a note at most */
+}
+
 /* ---- Paragraphs ------------------------------------------------------------------------------------------ */
 static void PutParagraphs(Page *page, const XNode *children, int level);
+
+/* The number OneNote shows on a step ("5.", "c)", "iv."), so that it stays the same after a
+ * picture or another box has come between. kind: 0 digits, 1/2 roman, 3/4 letters. */
+static int ListNumber(const WCHAR *text, int kind)
+{
+    if (!text) return 1;
+    while (*text && !iswalnum(*text)) ++text;
+    int value = 0;
+    if (iswdigit(*text)) {
+        value = _wtoi(text);
+    } else if (kind == 3 || kind == 4) {
+        for (; iswalpha(*text) && value < 1000; ++text) value = value * 26 + (towlower(*text) - L'a' + 1);
+    } else if (kind == 1 || kind == 2) {
+        int before = 0;
+        for (const WCHAR *p = text + wcslen(text); p > text;) {
+            WCHAR c = towlower(*--p);
+            int digit = c == L'i' ? 1 : c == L'v' ? 5 : c == L'x' ? 10 : c == L'l' ? 50 : c == L'c' ? 100 : 0;
+            value += digit < before ? -digit : digit;
+            if (digit > before) before = digit;
+        }
+    }
+    return value > 0 && value < 32000 ? value : 1;
+}
+
+/* OneNote can give one line, box or cell several groups of lines: all of them are read. */
+static void PutGroups(Page *page, const XNode *parent, int level)
+{
+    for (const XNode *c = parent->first; c; c = c->next) {
+        if (Is(c, L"OEChildren")) PutParagraphs(page, c, level);
+    }
+}
 
 /* The look of a paragraph from its quick style: headings, quotes, code. */
 static void StyleOf(const Page *page, const XNode *oe, Run *run, int *space_before, BOOL *heading)
@@ -782,6 +904,18 @@ static void StyleOf(const Page *page, const XNode *oe, Run *run, int *space_befo
     } else if (wcscmp(name, L"cite") == 0 || wcscmp(name, L"blockquote") == 0) {
         run->italic = TRUE;
     }
+    const XNode *def = index >= 0 && index < 32 ? page->quick_defs[index] : NULL;
+    if (def) {
+        const WCHAR *face = Attr(def, L"font"), *size = Attr(def, L"fontSize");
+        const WCHAR *ink = Attr(def, L"fontColor"), *marker = Attr(def, L"highlightColor");
+        COLORREF color;
+        if (face) run->font = FontIndex((Page *)page, face);
+        if (size && _wtof(size) >= 5.0 && _wtof(size) <= 96.0) run->size = (int)(_wtof(size) * 2.0 + 0.5);
+        if (ink && ParseColor(ink, wcslen(ink), &color) && color != RGB(0, 0, 0)) {
+            run->color = ColorIndex((Page *)page, color);
+        }
+        if (marker && ParseColor(marker, wcslen(marker), &color)) run->back = ColorIndex((Page *)page, color);
+    }
     const WCHAR *css = Attr(oe, L"style");
     if (css) ApplyCss((Page *)page, run, css);
 }
@@ -796,7 +930,15 @@ static void PutTable(Page *page, const XNode *table, int level)
         if (!Is(c, L"Column")) continue;
         const WCHAR *width = Attr(c, L"width");
         long twips = width ? (long)(_wtof(width) * 20.0) : 1800;
-        widths[column_count++] = twips < 400 ? 400 : twips;
+        /* OneNote's width is the room for the words: the cell's own padding comes on top */
+        widths[column_count++] = (twips < 400 ? 400 : twips) + 160;
+    }
+    long total = 0;
+    for (int i = 0; i < column_count; ++i) total += widths[i];
+    long limit = 9600 - level * 720; /* as wide as pictures are allowed to be */
+    if (limit < 4800) limit = 4800;
+    if (total > limit) {
+        for (int i = 0; i < column_count; ++i) widths[i] = (long)((long long)widths[i] * limit / total);
     }
     BOOL borders = !Attr(table, L"bordersVisible") || AttrTrue(table, L"bordersVisible");
     int border_color = ColorIndex(page, RGB(150, 150, 150));
@@ -810,7 +952,15 @@ static void PutTable(Page *page, const XNode *table, int level)
         PutS(o, "\\trowd\\trgaph80\\trpaddl80\\trpaddr80\\trpaddfl3\\trpaddfr3");
         PutN(o, "\\trleft%lld\r\n", (long long)level * 720);
         long x = level * 720;
+        const XNode *shaded = row->first;
         for (int i = 0; i < cells; ++i) {
+            while (shaded && !Is(shaded, L"Cell")) shaded = shaded->next;
+            const WCHAR *fill = shaded ? Attr(shaded, L"shadingColor") : NULL;
+            if (shaded) shaded = shaded->next;
+            COLORREF color;
+            if (fill && ParseColor(fill, wcslen(fill), &color) && color != RGB(255, 255, 255)) {
+                PutN(o, "\\clcbpat%lld", ColorIndex(page, color));
+            }
             if (borders) {
                 PutS(o, "\\clbrdrl\\brdrw15\\brdrs");
                 PutN(o, "\\brdrcf%lld", border_color);
@@ -828,24 +978,55 @@ static void PutTable(Page *page, const XNode *table, int level)
         int index = 0;
         for (const XNode *cell = row->first; cell && index < cells; cell = cell->next) {
             if (!Is(cell, L"Cell")) continue;
-            const WCHAR *shading = Attr(cell, L"shadingColor");
-            (void)shading;
             page->in_cell = TRUE;
-            const XNode *children = Child(cell, L"OEChildren");
+            const WCHAR *behind = Attr(cell, L"shadingColor");
+            COLORREF ink;
+            page->dark = behind && ParseColor(behind, wcslen(behind), &ink) && Brightness(ink) < 140;
             size_t before = o->length;
             PutS(o, "\\pard\\intbl ");
-            if (children) PutParagraphs(page, children, 0);
+            PutGroups(page, cell, 0);
             /* the last paragraph of a cell ends with \cell, not \par */
             if (o->length >= before + 5 && o->length >= 5 && strcmp(o->data + o->length - 5, "\\par ") == 0) {
                 o->length -= 5;
                 o->data[o->length] = '\0';
             }
             PutS(o, "\\cell ");
+            page->dark = FALSE;
             ++index;
         }
         PutS(o, "\\row\r\n");
     }
     page->in_cell = was_in_cell;
+}
+
+static OneNoteKeepFile g_keep_file;
+
+void OneNoteSetFileKeeper(OneNoteKeepFile keep)
+{
+    g_keep_file = keep;
+}
+
+/* An attached file: a link to the copy kept beside the notes, or else a line saying where it still is. */
+static void PutAttachment(Page *page, const XNode *node, Run run)
+{
+    Out *o = &page->body;
+    const WCHAR *name = Attr(node, L"preferredName");
+    const WCHAR *cache = Attr(node, L"pathCache");
+    WCHAR kept[MAX_PATH], label[MAX_PATH + 64];
+    if (!name) name = Tr(L"file");
+    if (g_keep_file && cache && g_keep_file(cache, name, kept, _countof(kept))) {
+        swprintf_s(label, _countof(label), L"\U0001F4CE %.200s", kept);
+        PutS(o, "{\\field{\\*\\fldinst{HYPERLINK \"noted-attachment:");
+        PutText(o, kept, wcslen(kept));
+        PutS(o, "\"}}{\\fldrslt{");
+        PutRun(o, &run, label, wcslen(label));
+        PutS(o, "}}}");
+        return;
+    }
+    ++page->files;
+    swprintf_s(label, _countof(label), L"\U0001F4CE %.200s (an attached file: still in OneNote)", name);
+    run.italic = TRUE;
+    PutRun(o, &run, label, wcslen(label));
 }
 
 static void PutParagraph(Page *page, const XNode *oe, int level)
@@ -870,11 +1051,14 @@ static void PutParagraph(Page *page, const XNode *oe, int level)
             for (const XNode *row = table->first; row; row = row->next) {
                 if (!Is(row, L"Row")) continue;
                 for (const XNode *cell = row->first; cell; cell = cell->next) {
-                    const XNode *cc = Is(cell, L"Cell") ? Child(cell, L"OEChildren") : NULL;
-                    if (cc) PutParagraphs(page, cc, 0);
+                    if (Is(cell, L"Cell")) PutGroups(page, cell, 0);
                 }
             }
         }
+    }
+    if (!has_content && !table && !children) {
+        PutS(o, page->in_cell ? "\\pard\\intbl" : "\\pard");
+        PutN(o, "\\fs%lld \\par ", base.size ? base.size : 22);
     }
     if (has_content) {
         PutS(o, page->in_cell ? "\\pard\\intbl" : "\\pard");
@@ -894,7 +1078,7 @@ static void PutParagraph(Page *page, const XNode *oe, int level)
             const char *style = kind == 4 ? "\\pnlcltr" : kind == 3 ? "\\pnucltr" : kind == 2 ? "\\pnlcrm"
                                 : kind == 1 ? "\\pnucrm" : "\\pndec";
             const char *after = format && wcschr(format, L')') ? ")" : ".";
-            PutS(o, "{\\*\\pn\\pnlvlbody\\pnf0\\pnindent0\\pnstart1");
+            PutN(o, "{\\*\\pn\\pnlvlbody\\pnf0\\pnindent0\\pnstart%lld", ListNumber(Attr(number, L"text"), kind));
             PutS(o, style);
             PutS(o, "{\\pntxta");
             PutS(o, after);
@@ -903,7 +1087,7 @@ static void PutParagraph(Page *page, const XNode *oe, int level)
         } else if (indent) {
             PutN(o, "\\li%lld", indent);
         }
-        PutS(o, base.size ? "" : "\\fs20");
+        PutN(o, "\\fs%lld", base.size ? base.size : 22);
         PutS(o, " ");
         /* to-do tags as Noted's check boxes */
         for (const XNode *tag = oe->first; tag; tag = tag->next) {
@@ -925,7 +1109,10 @@ static void PutParagraph(Page *page, const XNode *oe, int level)
         }
         for (const XNode *part = oe->first; part; part = part->next) {
             if (Is(part, L"T")) {
-                PutHtml(page, part->text ? part->text : L"", &base);
+                Run run = base;
+                const WCHAR *css = Attr(part, L"style");
+                if (css) ApplyCss(page, &run, css);
+                PutHtml(page, part->text ? part->text : L"", &run);
             } else if (Is(part, L"Image")) {
                 PutImage(page, part);
             } else if (Is(part, L"InkWord") || Is(part, L"InkDrawing")) {
@@ -935,19 +1122,12 @@ static void PutParagraph(Page *page, const XNode *oe, int level)
                 note.color = ColorIndex(page, RGB(128, 128, 128));
                 PutRun(o, &note, Tr(L"[handwriting]"), wcslen(Tr(L"[handwriting]")));
             } else if (Is(part, L"InsertedFile") || Is(part, L"MediaFile")) {
-                ++page->files;
-                const WCHAR *name = Attr(part, L"preferredName");
-                WCHAR label[300];
-                swprintf_s(label, _countof(label), L"\U0001F4CE %s (an attached file: still in OneNote)",
-                           name ? name : Tr(L"file"));
-                Run note = base;
-                note.italic = TRUE;
-                PutRun(o, &note, label, wcslen(label));
+                PutAttachment(page, part, base);
             }
         }
         PutS(o, heading ? "\\par\\pard\\fs20 " : "\\par ");
     }
-    if (children) PutParagraphs(page, children, level + 1);
+    PutGroups(page, oe, level + 1);
 }
 
 static void PutParagraphs(Page *page, const XNode *children, int level)
@@ -956,6 +1136,33 @@ static void PutParagraphs(Page *page, const XNode *children, int level)
     for (const XNode *oe = children->first; oe; oe = oe->next) {
         if (Is(oe, L"OE")) PutParagraph(page, oe, level);
     }
+}
+
+/* The page's fonts and colours in front of its text; NULL when there was not the memory. */
+static char *FinishRtf(const Page *page)
+{
+    Out rtf = { 0 };
+    PutS(&rtf, "{\\rtf1\\ansi\\ansicpg1252\\deff0\\uc1{\\fonttbl{\\f0\\fnil Segoe UI;}{\\f1\\fmodern Consolas;}"
+               "{\\f2\\fnil\\fcharset2 Symbol;}");
+    for (int i = 0; i < page->font_count; ++i) {
+        PutN(&rtf, "{\\f%lld\\fnil ", i + 3);
+        PutText(&rtf, page->fonts[i], wcslen(page->fonts[i]));
+        PutS(&rtf, ";}");
+    }
+    PutS(&rtf, "}{\\colortbl ;");
+    for (int i = 0; i < page->color_count; ++i) {
+        PutN(&rtf, "\\red%lld", GetRValue(page->colors[i]));
+        PutN(&rtf, "\\green%lld", GetGValue(page->colors[i]));
+        PutN(&rtf, "\\blue%lld;", GetBValue(page->colors[i]));
+    }
+    PutS(&rtf, "}\\viewkind4\\pard\\f0\\fs20\r\n");
+    if (page->body.data) Put(&rtf, page->body.data, page->body.length);
+    PutS(&rtf, "}");
+    if (rtf.failed || page->body.failed) {
+        free(rtf.data);
+        return NULL;
+    }
+    return rtf.data;
 }
 
 /* Outlines and loose pictures go from the top of the page down, then left to right. */
@@ -1019,6 +1226,7 @@ char *OneNotePageToRtf(const WCHAR *xml, WCHAR *title, size_t title_capacity, in
             int index = index_text ? _wtoi(index_text) : -1;
             if (Is(c, L"QuickStyleDef") && index >= 0 && index < 32 && name) {
                 wcsncpy_s(page->quick_styles[index], _countof(page->quick_styles[0]), name, _TRUNCATE);
+                page->quick_defs[index] = c;
             } else if (Is(c, L"TagDef") && index >= 0 && index < 64 && name) {
                 wcsncpy_s(page->tag_kinds[index], _countof(page->tag_kinds[0]), name, _TRUNCATE);
             }
@@ -1039,8 +1247,7 @@ char *OneNotePageToRtf(const WCHAR *xml, WCHAR *title, size_t title_capacity, in
     for (int i = 0; i < count; ++i) {
         const XNode *c = placed[i].node;
         if (Is(c, L"Outline")) {
-            const XNode *children = Child(c, L"OEChildren");
-            if (children) PutParagraphs(page, children, 0);
+            PutGroups(page, c, 0);
             if (i + 1 < count) PutS(&page->body, "\\pard\\fs20\\par ");
         } else if (Is(c, L"Image")) {
             PutS(&page->body, "\\pard ");
@@ -1049,15 +1256,9 @@ char *OneNotePageToRtf(const WCHAR *xml, WCHAR *title, size_t title_capacity, in
         } else if (Is(c, L"InkDrawing")) {
             ++page->ink;
         } else if (Is(c, L"InsertedFile")) {
-            ++page->files;
-            const WCHAR *name = Attr(c, L"preferredName");
-            WCHAR label[300];
-            swprintf_s(label, _countof(label), L"\U0001F4CE %s (an attached file: still in OneNote)",
-                       name ? name : Tr(L"file"));
-            Run note = { 0 };
-            note.italic = TRUE;
+            Run plain = { 0 };
             PutS(&page->body, "\\pard\\fs20 ");
-            PutRun(&page->body, &note, label, wcslen(label));
+            PutAttachment(page, c, plain);
             PutS(&page->body, "\\par ");
         }
     }
@@ -1070,28 +1271,684 @@ char *OneNotePageToRtf(const WCHAR *xml, WCHAR *title, size_t title_capacity, in
         PutRun(&page->body, &note, text, wcslen(text));
         PutS(&page->body, "\\par ");
     }
-    Out rtf = { 0 };
-    PutS(&rtf, "{\\rtf1\\ansi\\ansicpg1252\\deff0\\uc1{\\fonttbl{\\f0\\fnil Segoe UI;}{\\f1\\fmodern Consolas;}"
-               "{\\f2\\fnil\\fcharset2 Symbol;}}{\\colortbl ;");
-    for (int i = 0; i < page->color_count; ++i) {
-        PutN(&rtf, "\\red%lld", GetRValue(page->colors[i]));
-        PutN(&rtf, "\\green%lld", GetGValue(page->colors[i]));
-        PutN(&rtf, "\\blue%lld;", GetBValue(page->colors[i]));
-    }
-    PutS(&rtf, "}\\viewkind4\\pard\\f0\\fs20\r\n");
-    if (page->body.data) Put(&rtf, page->body.data, page->body.length);
-    PutS(&rtf, "}");
+    char *finished = FinishRtf(page);
     if (ink) *ink = page->ink;
     if (files) *files = page->files;
-    BOOL failed = rtf.failed || page->body.failed;
     free(page->body.data);
     free(page);
     FreeNode(root);
-    if (failed) {
-        free(rtf.data);
+    return finished;
+}
+
+/* ---- Copied HTML as RTF ----------------------------------------------------------------------------------
+ * OneNote copies no rich text, only HTML, so the text control's own paste would lose every look. */
+typedef struct {
+    WCHAR name[12];
+    Run run;
+    int align;    /* 0 left, 1 centre, 2 right */
+    long indent;  /* twips */
+    int list;     /* 0 none, 1 bullets, 2 numbers, 3 letters */
+    BOOL pre;
+} Frame;
+
+typedef struct {
+    Out out;
+    int row, column, colspan, rowspan;
+    BOOL continued; /* covered by a cell above */
+    long width;     /* twips, 0 unknown */
+    int fill;       /* colour table index */
+} PasteCell;
+
+typedef struct {
+    Page page;          /* body = where text goes now: the note, or the open cell */
+    Frame frames[64];
+    int depth;
+    BOOL open;          /* a paragraph has been started */
+    BOOL space;         /* the last character written was a space */
+    BOOL marker;        /* a list item's bullet is still to be written */
+    BOOL words;
+    HtmlPasteInfo info;
+    int width;          /* room for a table, twips */
+    /* the table being collected */
+    int tables;         /* <table> depth */
+    PasteCell *cells;
+    int cell_count, cell_capacity;
+    int row, column, columns;
+    int span_left[64];
+    int cell;           /* index of the open cell, -1 none */
+    Out outside;        /* the note's text while a cell is open */
+} Paste;
+
+/* The value of an attribute in the tag [from, to), decoded; FALSE when it has none. */
+static BOOL TagAttribute(const WCHAR *from, const WCHAR *to, const WCHAR *name, WCHAR *out, size_t capacity)
+{
+    const WCHAR *p = from + 1;
+    while (p < to && !IsSpace(*p)) ++p;
+    while (p < to) {
+        while (p < to && (IsSpace(*p) || *p == L'/')) ++p;
+        const WCHAR *key = p;
+        while (p < to && !IsSpace(*p) && *p != L'=' && *p != L'/') ++p;
+        size_t key_length = (size_t)(p - key);
+        while (p < to && IsSpace(*p)) ++p;
+        const WCHAR *value = p, *value_end = p;
+        if (p < to && *p == L'=') {
+            ++p;
+            while (p < to && IsSpace(*p)) ++p;
+            if (p < to && (*p == L'"' || *p == L'\'')) {
+                WCHAR quote = *p++;
+                value = p;
+                while (p < to && *p != quote) ++p;
+                value_end = p;
+                if (p < to) ++p;
+            } else {
+                value = p;
+                while (p < to && !IsSpace(*p)) ++p;
+                value_end = p;
+            }
+        }
+        if (key_length == wcslen(name) && _wcsnicmp(key, name, key_length) == 0) {
+            WCHAR *text = Unescape(value, value_end);
+            if (!text) return FALSE;
+            wcsncpy_s(out, capacity, text, _TRUNCATE);
+            free(text);
+            return TRUE;
+        }
+        if (!key_length) ++p;
+    }
+    return FALSE;
+}
+
+/* A CSS length ("0.68in", "24pt", "90px", "120") in twips; 0 when it is none of these. */
+static long Twips(const WCHAR *value)
+{
+    WCHAR *end = NULL;
+    double n = wcstod(value, &end);
+    if (n <= 0 || end == value || n > 100000.0) return 0;
+    if (_wcsnicmp(end, L"in", 2) == 0) return (long)(n * 1440.0);
+    if (_wcsnicmp(end, L"pt", 2) == 0) return (long)(n * 20.0);
+    if (_wcsnicmp(end, L"cm", 2) == 0) return (long)(n * 567.0);
+    if (_wcsnicmp(end, L"%", 1) == 0 || _wcsnicmp(end, L"em", 2) == 0) return 0;
+    return (long)(n * 15.0); /* pixels */
+}
+
+/* The value of one property in a style, or FALSE. */
+static BOOL CssValue(const WCHAR *css, const WCHAR *property, WCHAR *out, size_t capacity)
+{
+    size_t length = wcslen(property);
+    for (const WCHAR *p = css; p && *p;) {
+        while (*p == L' ' || *p == L';') ++p;
+        const WCHAR *end = wcschr(p, L';');
+        size_t n = end ? (size_t)(end - p) : wcslen(p);
+        if (n > length && _wcsnicmp(p, property, length) == 0) {
+            const WCHAR *v = p + length;
+            while (*v == L' ') ++v;
+            if (*v == L':') {
+                ++v;
+                while (*v == L' ') ++v;
+                size_t kept = (size_t)(p + n - v);
+                if (kept >= capacity) kept = capacity - 1;
+                wmemcpy(out, v, kept);
+                out[kept] = L'\0';
+                return TRUE;
+            }
+        }
+        p = end;
+    }
+    return FALSE;
+}
+
+static BOOL CssColour(const WCHAR *css, const WCHAR *property, COLORREF *color)
+{
+    WCHAR value[64];
+    if (!CssValue(css, property, value, _countof(value))) return FALSE;
+    return ParseColor(value, wcslen(value), color);
+}
+
+static void EndParagraph(Paste *p)
+{
+    if (!p->open) return;
+    PutS(&p->page.body, "\\par ");
+    p->open = FALSE;
+}
+
+static void StartParagraph(Paste *p)
+{
+    if (p->open) return;
+    const Frame *f = &p->frames[p->depth];
+    Out *o = &p->page.body;
+    PutS(o, p->cell >= 0 ? "\\pard\\intbl" : "\\pard");
+    if (f->align == 1) PutS(o, "\\qc");
+    else if (f->align == 2) PutS(o, "\\qr");
+    if (f->list && p->marker) {
+        if (f->list == 1) {
+            PutS(o, "{\\pntext\\f2\\'B7\\tab}{\\*\\pn\\pnlvlblt\\pnf2\\pnindent0{\\pntxtb\\'B7}}");
+        } else {
+            PutS(o, "{\\*\\pn\\pnlvlbody\\pnf0\\pnindent0\\pnstart1");
+            PutS(o, f->list == 3 ? "\\pnlcltr" : "\\pndec");
+            PutS(o, "{\\pntxta.}}");
+        }
+        PutN(o, "\\fi-360\\li%lld", f->indent + 360);
+    } else if (f->indent) {
+        PutN(o, "\\li%lld", f->indent + (f->list ? 360 : 0));
+    }
+    PutN(o, "\\fs%lld ", f->run.size ? f->run.size : 22);
+    p->marker = FALSE;
+    p->open = TRUE;
+    p->space = TRUE; /* leading spaces are not shown */
+}
+
+/* The text between two tags: HTML's runs of white space are one space. */
+static void PasteText(Paste *p, const WCHAR *from, const WCHAR *to)
+{
+    const Frame *f = &p->frames[p->depth];
+    size_t length = (size_t)(to - from);
+    WCHAR *raw = (WCHAR *)malloc((length + 1) * sizeof(WCHAR));
+    if (!raw) return;
+    size_t n = 0;
+    BOOL space = p->open ? p->space : TRUE;
+    for (const WCHAR *c = from; c < to; ++c) {
+        if (IsSpace(*c) && !f->pre) {
+            if (!space) raw[n++] = L' ';
+            space = TRUE;
+        } else {
+            raw[n++] = *c;
+            space = FALSE;
+        }
+    }
+    raw[n] = L'\0';
+    /* line breaks in the HTML between one box and the next are not lines of their own */
+    if (f->pre && !p->open && wcsspn(raw, L" \t\r\n") == n && wcschr(raw, L'\n')) n = 0;
+    WCHAR *text = n ? Unescape(raw, raw + n) : NULL;
+    free(raw);
+    if (!text) return;
+    size_t chars = wcslen(text);
+    if (chars) {
+        BOOL blank_line = chars == 1 && text[0] == 0xA0;
+        for (size_t i = 0; i < chars; ++i) {
+            if (text[i] != L' ' && text[i] != 0xA0) {
+                p->words = TRUE;
+                if (!p->tables) p->info.text_outside_table = TRUE;
+            }
+        }
+        LoosenSpaces(text);
+        StartParagraph(p);
+        Run run = f->run;
+        KeepReadable(&p->page, &run);
+        if (blank_line) PutS(&p->page.body, " ");
+        else PutRun(&p->page.body, &run, text, chars);
+        p->space = space;
+    }
+    free(text);
+}
+
+/* A picture in the page itself, or in a file that the copying program left in the temporary folder. */
+static void PasteImage(Paste *p, const WCHAR *tag, const WCHAR *end)
+{
+    size_t room = (size_t)(end - tag) + 1;
+    WCHAR *src = (WCHAR *)malloc(room * sizeof(WCHAR));
+    if (!src) return;
+    BYTE *bytes = NULL;
+    size_t size = 0;
+    if (TagAttribute(tag, end, L"src", src, room)) {
+        const WCHAR *base64 = wcsstr(src, L"base64,");
+        if (_wcsnicmp(src, L"data:image/", 11) == 0 && base64) {
+            bytes = Base64(base64 + 7, &size);
+        } else if (_wcsnicmp(src, L"file:", 5) == 0) {
+            WCHAR path[MAX_PATH * 2], temp[MAX_PATH], full[MAX_PATH * 2], whole_temp[MAX_PATH];
+            DWORD length = _countof(path);
+            if (SUCCEEDED(PathCreateFromUrlW(src, path, &length, 0)) && GetTempPathW(_countof(temp), temp) &&
+                GetLongPathNameW(temp, whole_temp, _countof(whole_temp)) &&
+                GetFullPathNameW(path, _countof(full), full, NULL) &&
+                (_wcsnicmp(full, temp, wcslen(temp)) == 0 ||
+                 _wcsnicmp(full, whole_temp, wcslen(whole_temp)) == 0)) {
+                FILE *file = _wfopen(full, L"rb");
+                if (file) {
+                    fseek(file, 0, SEEK_END);
+                    long got = ftell(file);
+                    rewind(file);
+                    if (got > 8 && got < 16 * 1024 * 1024 && (bytes = (BYTE *)malloc((size_t)got)) != NULL) {
+                        size = fread(bytes, 1, (size_t)got, file);
+                    }
+                    fclose(file);
+                }
+            }
+        }
+    }
+    free(src);
+    if (!bytes || size < 8) {
+        free(bytes);
+        return;
+    }
+    BOOL jpeg = bytes[0] == 0xFF && bytes[1] == 0xD8;
+    BOOL png = memcmp(bytes, "\x89PNG", 4) == 0;
+    WCHAR value[32];
+    double width = TagAttribute(tag, end, L"width", value, _countof(value)) ? Twips(value) / 20.0 : 0.0;
+    double height = TagAttribute(tag, end, L"height", value, _countof(value)) ? Twips(value) / 20.0 : 0.0;
+    StartParagraph(p);
+    PutPicture(&p->page, bytes, size, jpeg, png, FALSE, width, height, p->width / 20.0);
+    p->space = FALSE;
+}
+
+/* ---- tables ---- */
+static void CloseCell(Paste *p)
+{
+    if (p->cell < 0) return;
+    Out *o = &p->page.body;
+    /* the last paragraph of a cell ends with \cell, not \par */
+    if (o->length >= 5 && strcmp(o->data + o->length - 5, "\\par ") == 0) {
+        o->length -= 5;
+        o->data[o->length] = '\0';
+    }
+    p->cells[p->cell].out = *o;
+    *o = p->outside;
+    p->cell = -1;
+    p->open = FALSE;
+    p->page.dark = FALSE;
+}
+
+static PasteCell *NewCell(Paste *p)
+{
+    if (p->cell_count == p->cell_capacity) {
+        int capacity = p->cell_capacity ? p->cell_capacity * 2 : 64;
+        PasteCell *grown = (PasteCell *)realloc(p->cells, (size_t)capacity * sizeof(PasteCell));
+        if (!grown || capacity > 20000) {
+            if (grown) p->cells = grown;
+            return NULL;
+        }
+        p->cells = grown;
+        p->cell_capacity = capacity;
+    }
+    PasteCell *cell = &p->cells[p->cell_count++];
+    memset(cell, 0, sizeof(*cell));
+    return cell;
+}
+
+static void NewRow(Paste *p)
+{
+    CloseCell(p);
+    ++p->row;
+    p->column = 0;
+}
+
+static void CloseTable(Paste *p);
+
+static void OpenCell(Paste *p, const WCHAR *tag, const WCHAR *end, const WCHAR *css)
+{
+    CloseCell(p);
+    if (p->row < 0) NewRow(p);
+    EndParagraph(p);
+    while (p->column < 63 && p->span_left[p->column] > p->row) ++p->column;
+    if (p->row >= 1000) {
+        CloseTable(p); /* what does not fit follows the table, in its order */
+        return;
+    }
+    if (p->column >= 63) return;
+    WCHAR value[64];
+    int colspan = TagAttribute(tag, end, L"colspan", value, _countof(value)) ? _wtoi(value) : 1;
+    int rowspan = TagAttribute(tag, end, L"rowspan", value, _countof(value)) ? _wtoi(value) : 1;
+    if (colspan < 1) colspan = 1;
+    if (colspan > 63 - p->column) colspan = 63 - p->column;
+    if (rowspan < 1) rowspan = 1;
+    if (rowspan > 100) rowspan = 100;
+    long width = 0;
+    if (CssValue(css, L"width", value, _countof(value))) width = Twips(value);
+    if (!width && TagAttribute(tag, end, L"width", value, _countof(value))) width = Twips(value);
+    COLORREF color;
+    int fill = 0;
+    BOOL filled = CssColour(css, L"background-color", &color) || CssColour(css, L"background", &color);
+    if (!filled && TagAttribute(tag, end, L"bgcolor", value, _countof(value))) {
+        filled = ParseColor(value, wcslen(value), &color);
+    }
+    if (filled && color != RGB(255, 255, 255)) fill = ColorIndex(&p->page, color);
+    int first = p->cell_count;
+    for (int r = 0; r < rowspan; ++r) {
+        PasteCell *cell = NewCell(p);
+        if (!cell) {
+            /* the cells made so far count, or their column would lie outside the table */
+            if (r && p->column + colspan > p->columns) p->columns = p->column + colspan;
+            CloseTable(p);
+            return;
+        }
+        cell->row = p->row + r;
+        cell->column = p->column;
+        cell->colspan = colspan;
+        cell->rowspan = rowspan;
+        cell->continued = r > 0;
+        cell->width = width;
+        cell->fill = fill;
+    }
+    for (int c = p->column; c < p->column + colspan; ++c) p->span_left[c] = p->row + rowspan;
+    p->column += colspan;
+    if (p->column > p->columns) p->columns = p->column;
+    p->cell = first;
+    p->page.dark = fill && Brightness(color) < 140;
+    p->outside = p->page.body;
+    memset(&p->page.body, 0, sizeof(p->page.body));
+}
+
+static void CloseTable(Paste *p)
+{
+    CloseCell(p);
+    int columns = p->columns, rows = 0;
+    for (int i = 0; i < p->cell_count; ++i) if (!p->cells[i].continued && p->cells[i].row >= rows) rows = p->cells[i].row + 1;
+    int *at = columns && rows ? (int *)malloc((size_t)rows * (size_t)columns * sizeof(int)) : NULL;
+    if (at) {
+        for (int i = 0; i < rows * columns; ++i) at[i] = -1;
+        long widths[64] = { 0 }, total = 0;
+        int known = 0;
+        for (int i = 0; i < p->cell_count; ++i) {
+            const PasteCell *cell = &p->cells[i];
+            if (cell->row < rows) at[cell->row * columns + cell->column] = i;
+            if (cell->colspan == 1 && cell->width > widths[cell->column]) widths[cell->column] = cell->width;
+        }
+        for (int c = 0; c < columns; ++c) {
+            if (widths[c]) {
+                total += widths[c];
+                ++known;
+            }
+        }
+        long usual = known ? total / known : p->width / columns;
+        total = 0;
+        for (int c = 0; c < columns; ++c) {
+            if (widths[c]) widths[c] += 160; /* the words' room, plus the cell's padding */
+            else widths[c] = usual;
+            if (widths[c] < 400) widths[c] = 400;
+            total += widths[c];
+        }
+        if (total > p->width) {
+            for (int c = 0; c < columns; ++c) widths[c] = (long)((long long)widths[c] * p->width / total);
+        }
+        int edge = ColorIndex(&p->page, RGB(150, 150, 150));
+        Out *o = &p->page.body;
+        EndParagraph(p);
+        for (int r = 0; r < rows; ++r) {
+            PutS(o, "\\trowd\\trgaph80\\trpaddl80\\trpaddr80\\trpaddfl3\\trpaddfr3\\trleft0\r\n");
+            long x = 0;
+            for (int c = 0; c < columns;) {
+                int i = at[r * columns + c];
+                const PasteCell *cell = i >= 0 ? &p->cells[i] : NULL;
+                int span = cell ? cell->colspan : 1;
+                for (int k = 0; k < span && c < columns; ++k, ++c) x += widths[c];
+                if (cell && cell->rowspan > 1) PutS(o, cell->continued ? "\\clvmrg" : "\\clvmgf");
+                if (cell && cell->fill) PutN(o, "\\clcbpat%lld", cell->fill);
+                static const char sides[4] = { 'l', 't', 'r', 'b' };
+                for (int s = 0; s < 4; ++s) {
+                    char side[32];
+                    snprintf(side, sizeof(side), "\\clbrdr%c\\brdrw15\\brdrs", sides[s]);
+                    PutS(o, side);
+                    PutN(o, "\\brdrcf%lld", edge);
+                }
+                PutN(o, "\\cellx%lld", x);
+            }
+            PutS(o, "\r\n");
+            for (int c = 0; c < columns;) {
+                int i = at[r * columns + c];
+                const PasteCell *cell = i >= 0 ? &p->cells[i] : NULL;
+                c += cell ? cell->colspan : 1;
+                PutS(o, "\\pard\\intbl ");
+                if (cell && cell->out.data) Put(o, cell->out.data, cell->out.length);
+                PutS(o, "\\cell ");
+            }
+            PutS(o, "\\row\r\n");
+        }
+        PutS(o, "\\pard ");
+        p->info.has_table = TRUE;
+        free(at);
+    }
+    for (int i = 0; i < p->cell_count; ++i) free(p->cells[i].out.data);
+    p->cell_count = 0;
+}
+
+/* Tags besides p, div and the lists that stand on lines of their own. */
+static BOOL IsSection(const WCHAR *name)
+{
+    static const WCHAR *const kNames[] = { L"dl", L"dt", L"dd", L"section", L"article", L"header", L"footer", L"nav",
+                                           L"aside", L"main", L"figure", L"figcaption", L"address", L"details",
+                                           L"summary", L"caption", L"center", L"fieldset", L"form" };
+    for (int i = 0; i < (int)_countof(kNames); ++i) {
+        if (_wcsicmp(name, kNames[i]) == 0) return TRUE;
+    }
+    return FALSE;
+}
+
+static void OpenTag(Paste *p, const WCHAR *name, const WCHAR *tag, const WCHAR *end)
+{
+    WCHAR css[1200] = L"", value[128];
+    TagAttribute(tag, end, L"style", css, _countof(css));
+    for (WCHAR *c = css; *c; ++c) if (IsSpace(*c)) *c = L' ';
+
+    if (_wcsicmp(name, L"br") == 0) {
+        if (p->open) {
+            PutS(&p->page.body, "\\line ");
+        } else {
+            StartParagraph(p);
+            EndParagraph(p);
+        }
+        p->space = TRUE;
+        return;
+    }
+    if (_wcsicmp(name, L"img") == 0) {
+        PasteImage(p, tag, end);
+        return;
+    }
+    if (_wcsicmp(name, L"meta") == 0 || _wcsicmp(name, L"link") == 0 || _wcsicmp(name, L"hr") == 0 ||
+        _wcsicmp(name, L"col") == 0 || _wcsicmp(name, L"input") == 0 || _wcsicmp(name, L"wbr") == 0 ||
+        _wcsicmp(name, L"base") == 0 || _wcsicmp(name, L"area") == 0 || (end > tag && end[-1] == L'/')) {
+        return;
+    }
+    BOOL item = _wcsicmp(name, L"li") == 0, list = _wcsicmp(name, L"ul") == 0 || _wcsicmp(name, L"ol") == 0;
+    BOOL heading = (name[0] == L'h' || name[0] == L'H') && name[1] >= L'1' && name[1] <= L'6' && !name[2];
+    BOOL block = item || list || heading || _wcsicmp(name, L"p") == 0 || _wcsicmp(name, L"div") == 0 ||
+                 _wcsicmp(name, L"cite") == 0 || _wcsicmp(name, L"pre") == 0 || _wcsicmp(name, L"blockquote") == 0 ||
+                 _wcsicmp(name, L"table") == 0 || _wcsicmp(name, L"tr") == 0 || _wcsicmp(name, L"td") == 0 ||
+                 _wcsicmp(name, L"th") == 0 || IsSection(name);
+    if (block) EndParagraph(p);
+    if (_wcsicmp(name, L"table") == 0) {
+        if (++p->tables == 1) {
+            p->row = -1;
+            p->columns = 0;
+            memset(p->span_left, 0, sizeof(p->span_left));
+        }
+    } else if (p->tables == 1 && _wcsicmp(name, L"tr") == 0) {
+        NewRow(p);
+    } else if (p->tables == 1 && (_wcsicmp(name, L"td") == 0 || _wcsicmp(name, L"th") == 0)) {
+        OpenCell(p, tag, end, css);
+    }
+    if (p->depth >= (int)_countof(p->frames) - 1) return;
+    Frame *f = &p->frames[p->depth + 1];
+    *f = p->frames[p->depth];
+    ++p->depth;
+    wcsncpy_s(f->name, _countof(f->name), name, _TRUNCATE);
+
+    if (_wcsicmp(name, L"b") == 0 || _wcsicmp(name, L"strong") == 0 || _wcsicmp(name, L"th") == 0) f->run.bold = TRUE;
+    else if (_wcsicmp(name, L"i") == 0 || _wcsicmp(name, L"em") == 0) f->run.italic = TRUE;
+    else if (_wcsicmp(name, L"u") == 0) f->run.underline = TRUE;
+    else if (_wcsicmp(name, L"s") == 0 || _wcsicmp(name, L"strike") == 0 || _wcsicmp(name, L"del") == 0) {
+        f->run.strike = TRUE;
+    } else if (_wcsicmp(name, L"sup") == 0) f->run.sup = TRUE;
+    else if (_wcsicmp(name, L"sub") == 0) f->run.sub = TRUE;
+    else if (_wcsicmp(name, L"mark") == 0) f->run.back = ColorIndex(&p->page, RGB(255, 255, 0));
+    else if (_wcsicmp(name, L"code") == 0 || _wcsicmp(name, L"tt") == 0 || _wcsicmp(name, L"pre") == 0) {
+        f->run.mono = TRUE;
+        f->run.font = 0;
+        if (_wcsicmp(name, L"pre") == 0) f->pre = TRUE;
+    } else if (_wcsicmp(name, L"font") == 0) {
+        COLORREF color;
+        if (TagAttribute(tag, end, L"face", value, _countof(value))) f->run.font = FontIndex(&p->page, value);
+        if (TagAttribute(tag, end, L"color", value, _countof(value)) && ParseColor(value, wcslen(value), &color)) {
+            f->run.color = color == RGB(0, 0, 0) ? 0 : ColorIndex(&p->page, color);
+        }
+    } else if (heading) {
+        static const int sizes[6] = { 32, 28, 26, 24, 22, 22 };
+        f->run.bold = TRUE;
+        f->run.size = sizes[name[1] - L'1'];
+    }
+    if (list) {
+        f->list = name[0] == L'o' || name[0] == L'O' ? 2 : 1;
+        if (f->list == 2 && TagAttribute(tag, end, L"type", value, _countof(value)) && value[0] == L'a') f->list = 3;
+        /* OneNote says how far in with margins; web pages leave it to the nesting */
+        if (!p->info.from_onenote) {
+            for (int i = 1; i < p->depth; ++i) {
+                if (_wcsicmp(p->frames[i].name, L"ul") == 0 || _wcsicmp(p->frames[i].name, L"ol") == 0) {
+                    f->indent += 720;
+                    break;
+                }
+            }
+        }
+    }
+    if (item) p->marker = TRUE;
+
+    if (css[0]) {
+        /* a fill behind a whole block or table is not highlighting */
+        COLORREF color;
+        int back = f->run.back;
+        ApplyCss(&p->page, &f->run, css);
+        /* code editors keep their indentation this way, not with <pre> */
+        if (CssValue(css, L"white-space", value, _countof(value))) {
+            f->pre = (_wcsnicmp(value, L"pre", 3) == 0 && _wcsnicmp(value, L"pre-line", 8) != 0) ||
+                     _wcsnicmp(value, L"break-spaces", 12) == 0;
+        }
+        if (block && _wcsicmp(name, L"p") != 0) f->run.back = back;
+        if (p->info.from_onenote && block && CssValue(css, L"margin-left", value, _countof(value))) {
+            f->indent += Twips(value);
+        }
+        if (CssValue(css, L"text-align", value, _countof(value))) {
+            f->align = _wcsnicmp(value, L"center", 6) == 0 ? 1 : _wcsnicmp(value, L"right", 5) == 0 ? 2 : 0;
+        }
+        if (CssColour(css, L"color", &color) && color == RGB(0, 0, 0)) f->run.color = 0;
+    }
+    if (TagAttribute(tag, end, L"align", value, _countof(value))) {
+        f->align = _wcsicmp(value, L"center") == 0 ? 1 : _wcsicmp(value, L"right") == 0 ? 2 : 0;
+    }
+}
+
+static void CloseTag(Paste *p, const WCHAR *name)
+{
+    int found = p->depth;
+    while (found > 0 && _wcsicmp(p->frames[found].name, name) != 0) --found;
+    if (found == 0) return;
+    if (_wcsicmp(name, L"p") == 0 || _wcsicmp(name, L"div") == 0 || _wcsicmp(name, L"li") == 0 ||
+        _wcsicmp(name, L"cite") == 0 || _wcsicmp(name, L"pre") == 0 || _wcsicmp(name, L"blockquote") == 0 ||
+        _wcsicmp(name, L"ul") == 0 || _wcsicmp(name, L"ol") == 0 || (name[0] == L'h' && name[1] >= L'1' && name[1] <= L'6') ||
+        IsSection(name)) {
+        EndParagraph(p);
+    }
+    if (p->tables == 1 && (_wcsicmp(name, L"td") == 0 || _wcsicmp(name, L"th") == 0)) CloseCell(p);
+    if (_wcsicmp(name, L"table") == 0 && p->tables > 0 && --p->tables == 0) CloseTable(p);
+    p->depth = found - 1;
+}
+
+/* The end of a tag, past any '>' inside a quoted value. */
+static const WCHAR *TagEnd(const WCHAR *p)
+{
+    WCHAR quote = 0;
+    for (++p; *p; ++p) {
+        if (quote) {
+            if (*p == quote) quote = 0;
+        } else if (*p == L'"' || *p == L'\'') {
+            const WCHAR *before = p - 1;
+            while (IsSpace(*before)) --before;
+            if (*before == L'=') quote = *p;
+        } else if (*p == L'>') {
+            return p;
+        }
+    }
+    return NULL;
+}
+
+static void PasteWalk(Paste *p, const WCHAR *html, const WCHAR *stop)
+{
+    for (const WCHAR *c = html; c < stop && *c;) {
+        if (wcsncmp(c, L"<!--", 4) == 0) {
+            const WCHAR *close = wcsstr(c + 4, L"-->");
+            c = close ? close + 3 : stop;
+            continue;
+        }
+        if (*c == L'<' && (iswalpha(c[1]) || c[1] == L'/' || c[1] == L'!' || c[1] == L'?')) {
+            const WCHAR *end = TagEnd(c);
+            if (!end) break;
+            BOOL closing = c[1] == L'/';
+            const WCHAR *n = c + (closing ? 2 : 1);
+            WCHAR name[12];
+            size_t length = 0;
+            while (n + length < end && (iswalnum(n[length]) || n[length] == L':') && length < _countof(name) - 1) {
+                name[length] = (WCHAR)towlower(n[length]);
+                ++length;
+            }
+            name[length] = L'\0';
+            c = end + 1;
+            if (!closing && (wcscmp(name, L"style") == 0 || wcscmp(name, L"script") == 0 ||
+                             wcscmp(name, L"title") == 0 || wcscmp(name, L"xml") == 0)) {
+                while (*c && !(c[0] == L'<' && c[1] == L'/' && _wcsnicmp(c + 2, name, length) == 0)) ++c;
+                continue;
+            }
+            if (!length) continue;
+            if (closing) CloseTag(p, name);
+            else OpenTag(p, name, n - 1, end);
+            continue;
+        }
+        const WCHAR *start = c++;
+        while (c < stop && *c && *c != L'<') ++c;
+        PasteText(p, start, c);
+    }
+}
+
+char *HtmlToNoteRtf(const char *html, size_t length, int width, HtmlPasteInfo *info)
+{
+    if (info) memset(info, 0, sizeof(*info));
+    if (!html || !length || length > 16u * 1024u * 1024u) return NULL;
+    int chars = MultiByteToWideChar(CP_UTF8, 0, html, (int)length, NULL, 0);
+    if (chars <= 0) return NULL;
+    WCHAR *wide = (WCHAR *)malloc(((size_t)chars + 1) * sizeof(WCHAR));
+    Paste *p = (Paste *)calloc(1, sizeof(Paste));
+    if (!wide || !p) {
+        free(wide);
+        free(p);
         return NULL;
     }
-    return rtf.data;
+    MultiByteToWideChar(CP_UTF8, 0, html, (int)length, wide, chars);
+    wide[chars] = L'\0';
+    p->cell = -1;
+    p->row = -1;
+    p->width = width < 2880 ? 2880 : width > 9600 ? 9600 : width;
+    p->info.from_onenote = wcsstr(wide, L"content=OneNote.File") != NULL;
+
+    const WCHAR *from = wcsstr(wide, L"<!--StartFragment");
+    const WCHAR *to = from ? wcsstr(from, L"<!--EndFragment") : NULL;
+    if (!from) {
+        from = wcschr(wide, L'<');
+        if (!from) from = wide + chars;
+    }
+    if (!to) to = wide + chars;
+    /* what <body> says holds for everything in it */
+    const WCHAR *body = wcsstr(wide, L"<body");
+    if (body && body < from) {
+        const WCHAR *end = TagEnd(body);
+        if (end) OpenTag(p, L"body", body, end);
+    }
+    PasteWalk(p, from, to);
+    while (p->tables > 0) {
+        p->tables = 0;
+        CloseTable(p);
+    }
+    CloseCell(p);
+
+    char *result = NULL;
+    Out *o = &p->page.body;
+    if (p->words && o->data && !o->failed) {
+        /* no empty line after the last words */
+        if (o->length >= 5 && strcmp(o->data + o->length - 5, "\\par ") == 0) {
+            o->length -= 5;
+            o->data[o->length] = '\0';
+        }
+        result = FinishRtf(&p->page);
+    }
+    if (result && info) *info = p->info;
+    free(p->page.body.data);
+    free(p->cells);
+    free(p);
+    free(wide);
+    return result;
 }
 
 /* ---- Talking to OneNote (its automation interface) ------------------------------------------------------
@@ -1107,7 +1964,8 @@ struct OneNoteApp {
 static const IID kIApplication = { 0x452AC71A, 0xB655, 0x4967, { 0xA2, 0x08, 0xA4, 0xCC, 0x39, 0xDD, 0x79, 0x49 } };
 typedef HRESULT(STDMETHODCALLTYPE *GetHierarchyFn)(void *self, BSTR start, int scope, BSTR *xml, int schema);
 typedef HRESULT(STDMETHODCALLTYPE *GetPageContentFn)(void *self, BSTR page, BSTR *xml, int info, int schema);
-enum { kGetHierarchySlot = 7, kGetPageContentSlot = 14 };
+enum { kGetHierarchySlot = 7, kGetPageContentSlot = 14, kPublishSlot = 20 };
+typedef HRESULT(STDMETHODCALLTYPE *PublishFn)(void *self, BSTR id, BSTR path, int format, BSTR clsid);
 static const DISPID kGetHierarchyId = 0x60020000, kGetPageContentId = 0x60020007;
 
 OneNoteApp *OneNoteOpen(void)
@@ -1192,9 +2050,71 @@ WCHAR *OneNoteGetHierarchy(OneNoteApp *one)
     return CallForXml(one, L"GetHierarchy", kGetHierarchyId, kGetHierarchySlot, FALSE, L"", 4, 2);
 }
 
+/* A notebook kept in the cloud holds a page's pictures back until something needs them, and
+ * GetPageContent then simply leaves them out. Printing the page to a file makes OneNote fetch them.
+ * The file is thrown away. */
+static void Publish(OneNoteApp *one, const WCHAR *page_id, const WCHAR *file, int format)
+{
+    if (!one || !one->app) return;
+    DeleteFileW(file); /* OneNote will not write over a file */
+    DISPID id;
+    LPOLESTR name = (LPOLESTR)L"Publish";
+    if (FAILED(one->app->lpVtbl->GetIDsOfNames(one->app, &IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id))) {
+        id = 0x6002000D;
+    }
+    VARIANTARG args[4]; /* in reverse order: Publish(id, path, pfPDF, "") */
+    for (int i = 0; i < 4; ++i) VariantInit(&args[i]);
+    args[3].vt = VT_BSTR;
+    args[3].bstrVal = SysAllocString(page_id);
+    args[2].vt = VT_BSTR;
+    args[2].bstrVal = SysAllocString(file);
+    args[1].vt = VT_I4;
+    args[1].lVal = format;
+    args[0].vt = VT_BSTR;
+    args[0].bstrVal = SysAllocString(L"");
+    DISPPARAMS parameters = { args, NULL, 4, 0 };
+    EXCEPINFO exception = { 0 };
+    UINT bad = 0;
+    HRESULT result = one->app->lpVtbl->Invoke(one->app, id, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD,
+                                              &parameters, NULL, &exception, &bad);
+    if (FAILED(result)) { /* the same way round a badly registered type library as for reading */
+        void **iface = NULL;
+        if (SUCCEEDED(one->app->lpVtbl->QueryInterface(one->app, &kIApplication, (void **)&iface)) && iface) {
+            void **vtable = *(void ***)iface;
+            ((PublishFn)vtable[kPublishSlot])(iface, args[3].bstrVal, args[2].bstrVal, format, args[0].bstrVal);
+            ((IUnknown *)iface)->lpVtbl->Release((IUnknown *)iface);
+        }
+    }
+    SysFreeString(exception.bstrSource);
+    SysFreeString(exception.bstrDescription);
+    SysFreeString(exception.bstrHelpFile);
+    SysFreeString(args[3].bstrVal);
+    SysFreeString(args[2].bstrVal);
+    SysFreeString(args[0].bstrVal);
+}
+
+static void Download(OneNoteApp *one, const WCHAR *page_id)
+{
+    WCHAR folder[MAX_PATH], file[MAX_PATH];
+    if (!GetTempPathW(_countof(folder), folder) ||
+        swprintf_s(file, _countof(file), L"%sNoted-onenote-%lu.pdf", folder, GetCurrentProcessId()) < 0) {
+        return;
+    }
+    Publish(one, page_id, file, 3); /* PDF */
+    DeleteFileW(file);
+}
+
+BOOL OneNoteExportXps(OneNoteApp *one, const WCHAR *page_id, const WCHAR *file)
+{
+    if (!page_id || !file) return FALSE;
+    Publish(one, page_id, file, 4); /* XPS */
+    return GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES;
+}
+
 WCHAR *OneNoteGetPage(OneNoteApp *one, const WCHAR *page_id)
 {
     /* GetPageContent(id, out xml, piBinaryData = 1, xs2013 = 2) */
     if (!page_id) return NULL;
+    Download(one, page_id);
     return CallForXml(one, L"GetPageContent", kGetPageContentId, kGetPageContentSlot, TRUE, page_id, 1, 2);
 }

@@ -31,6 +31,9 @@ def start(fresh=True):
     if fresh and DEMO.exists():
         shutil.rmtree(DEMO)
     DEMO.mkdir(parents=True, exist_ok=True)
+    if fresh:  # no question about updates in the pictures, and no sounds
+        (DEMO / "Noted-Data").mkdir()
+        (DEMO / "Noted-Data" / "settings.ini").write_text("[Update]\nMode=3\n[Sounds]\nEnabled=0\n", encoding="ascii")
     exe = DEMO / "Noted-Portable.exe"
     if not exe.exists():
         shutil.copy2(ROOT / "build" / "Release" / "Noted-Portable.exe", exe)

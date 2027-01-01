@@ -69,5 +69,12 @@ IDR_APP_PNG RCDATA "../assets/Noted_.png"
 503 RCDATA "../assets/ribbon/step.png"
 504 RCDATA "../assets/ribbon/cover.png"
 
+/* Microsoft's Visual C++ files for the AI engine (see ai_setup.c). */
+#ifdef NOTED_CRT
+700 RCDATA "msvcp140.dll"
+701 RCDATA "vcruntime140.dll"
+702 RCDATA "vcruntime140_1.dll"
+#endif
+
 /* The interface in other languages (see i18n.h). */
 600 RCDATA "../assets/lang/translations.tsv"

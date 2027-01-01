@@ -410,7 +410,7 @@ int UpdateUiCreatePage(HWND settings, HINSTANCE instance, HFONT title, HFONT tex
 {
     int count = 0;
     BOOL installed = InstalledCopy();
-    controls[count++] = CreateWindowExW(0, L"STATIC", L"Updates", WS_CHILD, 182, 14, 400, 26, settings, NULL,
+    controls[count++] = CreateWindowExW(0, L"STATIC", L"Updates", WS_CHILD, 182, 14, 400, 28, settings, NULL,
                                         instance, NULL);
     WCHAR version[64];
     _snwprintf_s(version, _countof(version), _TRUNCATE, Tr(L"This is Noted %ls."), NOTED_VERSION_TEXT);

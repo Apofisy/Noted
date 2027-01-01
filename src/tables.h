@@ -92,6 +92,8 @@ void TableStepOutside(HWND editor);
  * from + i. EM_GETTEXTRANGE leaves out the marks of a table, which moves everything after a table to the wrong
  * place; here they come back as tabs. `out` needs room for to - from + 1 characters. Returns how many. */
 LONG TableTextRange(HWND editor, LONG from, LONG to, WCHAR *out);
+/* The same from the start, with the line breaks inside a table cell turned into spaces. */
+LONG TableTextCellLines(HWND editor, LONG length, WCHAR *out);
 
 /* If either end of the selection is in a table, puts the cursor just after that table: for what must not go
  * into a cell, such as a divider. */

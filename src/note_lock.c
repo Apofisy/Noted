@@ -497,6 +497,66 @@ BOOL NoteLockOpenWithOld(const WCHAR *settings_path, const WCHAR *text, const BY
     return FALSE;
 }
 
+BOOL NoteLockRemovePassword(const WCHAR *settings_path)
+{
+    if (!NoteLockHasPassword(settings_path)) return FALSE;
+    static WCHAR kept[4096];
+    DWORD length = GetPrivateProfileSectionW(LOCK_SECTION, kept, (DWORD)_countof(kept), settings_path);
+    if (!length || length >= _countof(kept) - 2) return FALSE;
+    WCHAR section[16];
+    for (int i = 1; i <= MAX_OLD_LOCKS; ++i) {
+        swprintf_s(section, _countof(section), L"LockOld%d", i);
+        BYTE salt[SALT_BYTES], verifier[VERIFY_BYTES];
+        if (!ReadStoredIn(section, settings_path, L"Salt", L"Verifier", salt, verifier)) break;
+    }
+    /* with every place taken, the last one is used again */
+    if (!WritePrivateProfileSectionW(section, kept, settings_path) ||
+        !WritePrivateProfileStringW(LOCK_SECTION, NULL, NULL, settings_path)) {
+        return FALSE;
+    }
+    NoteLockForget();
+    return TRUE;
+}
+
+/* The first free place among the older passwords: 0 when all are taken, -1 when the present password's check
+ * data is there already. */
+static int OldPlaceFor(const WCHAR *settings_path)
+{
+    WCHAR salt[80] = L"", other[80];
+    GetPrivateProfileStringW(LOCK_SECTION, L"Salt", L"", salt, (DWORD)_countof(salt), settings_path);
+    int free_place = 0;
+    for (int i = 1; i <= MAX_OLD_LOCKS; ++i) {
+        WCHAR section[16];
+        swprintf_s(section, _countof(section), L"LockOld%d", i);
+        GetPrivateProfileStringW(section, L"Salt", L"", other, (DWORD)_countof(other), settings_path);
+        if (salt[0] && _wcsicmp(salt, other) == 0) return -1;
+        if (!other[0] && !free_place) free_place = i;
+    }
+    return free_place;
+}
+
+BOOL NoteLockCanKeepAsOld(const WCHAR *settings_path)
+{
+    return NoteLockHasPassword(settings_path) && OldPlaceFor(settings_path) != 0;
+}
+
+BOOL NoteLockKeepAsOld(const WCHAR *settings_path, WCHAR *added, size_t capacity)
+{
+    if (capacity) added[0] = L'\0';
+    if (!NoteLockHasPassword(settings_path)) return FALSE;
+    int place = OldPlaceFor(settings_path);
+    if (place < 0) return TRUE;
+    if (!place) return FALSE;
+    static WCHAR kept[4096];
+    DWORD length = GetPrivateProfileSectionW(LOCK_SECTION, kept, (DWORD)_countof(kept), settings_path);
+    if (!length || length >= _countof(kept) - 2) return FALSE;
+    WCHAR section[16];
+    swprintf_s(section, _countof(section), L"LockOld%d", place);
+    if (!WritePrivateProfileSectionW(section, kept, settings_path)) return FALSE;
+    wcsncpy_s(added, capacity, section, _TRUNCATE);
+    return TRUE;
+}
+
 BOOL NoteLockIsOpen(void)
 {
     return g_have_key;
@@ -560,6 +620,61 @@ BOOL NoteLockOpen(const BYTE *sealed, size_t length, BYTE **plain,
     *plain = out;
     *plain_length = body;
     return TRUE;
+}
+
+BOOL NoteLockExportKey(BYTE key[NOTE_LOCK_KEY_BYTES])
+{
+    if (!g_have_key) return FALSE;
+    memcpy(key, g_key, KEY_BYTES);
+    return TRUE;
+}
+
+BOOL NoteLockOpenUsing(const BYTE key[NOTE_LOCK_KEY_BYTES], const BYTE *sealed, size_t length, BYTE **plain,
+                       size_t *plain_length)
+{
+    *plain = NULL;
+    *plain_length = 0;
+    if (!NoteLockIsSealed(sealed, length)) return FALSE;
+    size_t body = length - HEADER_BYTES;
+    BYTE *out = (BYTE *)malloc(body ? body : 1);
+    if (!out || !DecryptWithKey(key, sealed, length, out, body)) {
+        free(out);
+        return FALSE;
+    }
+    *plain = out;
+    *plain_length = body;
+    return TRUE;
+}
+
+/* Eight characters or more, with a number and a character that is neither a letter nor a number. Only
+ * asked of new passwords: one set before still opens. */
+const WCHAR *NoteLockPasswordProblem(const WCHAR *password)
+{
+    BOOL digit = FALSE, special = FALSE;
+    size_t length = 0;
+    for (const WCHAR *c = password; *c; ++c, ++length) {
+        if (iswdigit(*c)) digit = TRUE;
+        else if (!iswalpha(*c) && !iswspace(*c)) special = TRUE;
+    }
+    if (length >= 8 && digit && special) return NULL;
+    return L"Use at least 8 characters, with a number and a special character.";
+}
+
+static BOOL CALLBACK CancelPrompt(HWND window, LPARAM unused)
+{
+    WCHAR name[64] = L"";
+    (void)unused;
+    GetClassNameW(window, name, (int)_countof(name));
+    /* the two class names below are those of the boxes that ask */
+    if (wcscmp(name, L"NotedPasswordPrompt") == 0 || wcscmp(name, L"NotedRecoveryPrompt") == 0) {
+        PostMessageW(window, WM_CLOSE, 0, 0);
+    }
+    return TRUE;
+}
+
+void NoteLockCancelPrompts(void)
+{
+    EnumThreadWindows(GetCurrentThreadId(), CancelPrompt, 0);
 }
 
 /* ---- Dark mode ------------------------------------------------------------ */
@@ -738,8 +853,8 @@ static LRESULT CALLBACK PasswordProc(HWND window, UINT message, WPARAM wparam,
             }
             y += 34;
         }
-        AddControl(window, L"STATIC", L"", 0, 16, y + 2, 348, 20, ID_ERROR, font, 0);
-        y += 26;
+        AddControl(window, L"STATIC", L"", 0, 16, y + 2, 348, 36, ID_ERROR, font, 0); /* two lines: the longest needs both */
+        y += 40;
         AddControl(window, L"BUTTON", L"OK", WS_TABSTOP | BS_DEFPUSHBUTTON, 204, y,
                    76, 28, IDOK, font, 0);
         AddControl(window, L"BUTTON", L"Cancel", WS_TABSTOP, 288, y, 76, 28, IDCANCEL,
@@ -803,8 +918,8 @@ static LRESULT CALLBACK PasswordProc(HWND window, UINT message, WPARAM wparam,
             }
             const WCHAR *problem = NULL;
             if (!first[0]) problem = L"Type a password.";
-            else if (prompt->confirm && wcslen(first) < 4)
-                problem = L"Use at least 4 characters.";
+            else if (prompt->confirm && NoteLockPasswordProblem(first))
+                problem = NoteLockPasswordProblem(first);
             else if (prompt->confirm && wcscmp(first, second) != 0)
                 problem = L"The two passwords are different.";
             else if (wcslen(first) >= prompt->capacity)
@@ -859,7 +974,7 @@ BOOL NoteLockPrompt(HWND owner, const WCHAR *title, const WCHAR *message,
                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     DWORD ex_style = WS_EX_DLGMODALFRAME;
-    RECT bounds = { 0, 0, 380, confirm ? 214 : 180 };
+    RECT bounds = { 0, 0, 380, confirm ? 228 : 194 };
     AdjustWindowRectEx(&bounds, style, FALSE, ex_style);
     int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
     RECT owner_rect = { 0, 0, GetSystemMetrics(SM_CXSCREEN),
@@ -1161,6 +1276,43 @@ typedef struct {
     HFONT box_font;
 } ShowPrompt;
 
+/* Marks what is on the clipboard so that Windows keeps it out of the clipboard history and does not send
+ * it to other devices. */
+void NoteLockKeepOffHistory(void)
+{
+    static const WCHAR *formats[] = { L"ExcludeClipboardContentFromMonitorProcessing",
+                                      L"CanIncludeInClipboardHistory", L"CanUploadToCloudClipboard" };
+    for (int i = 0; i < 3; ++i) {
+        UINT format = RegisterClipboardFormatW(formats[i]);
+        HGLOBAL memory = format ? GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DWORD)) : NULL;
+        if (memory && !SetClipboardData(format, memory)) GlobalFree(memory);
+    }
+}
+
+/* A format of Noted's own: says that what is on the clipboard came from a locked note. */
+static UINT LockedCopyFormat(void)
+{
+    static UINT format;
+    if (!format) format = RegisterClipboardFormatW(L"Noted.LockedNoteText");
+    return format;
+}
+
+void NoteLockMarkLockedCopy(void)
+{
+    NoteLockKeepOffHistory();
+    HGLOBAL memory = LockedCopyFormat() ? GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DWORD)) : NULL;
+    if (memory && !SetClipboardData(LockedCopyFormat(), memory)) GlobalFree(memory);
+}
+
+BOOL NoteLockEmptyLockedCopy(HWND owner)
+{
+    if (!LockedCopyFormat() || !IsClipboardFormatAvailable(LockedCopyFormat())) return TRUE;
+    if (!OpenClipboard(owner)) return FALSE;
+    BOOL emptied = EmptyClipboard();
+    CloseClipboard();
+    return emptied;
+}
+
 static void PutTextOnClipboard(HWND owner, const WCHAR *text)
 {
     if (!OpenClipboard(owner)) return;
@@ -1173,6 +1325,7 @@ static void PutTextOnClipboard(HWND owner, const WCHAR *text)
             memcpy(data, text, bytes);
             GlobalUnlock(memory);
             if (!SetClipboardData(CF_UNICODETEXT, memory)) GlobalFree(memory);
+            else NoteLockKeepOffHistory();
         } else {
             GlobalFree(memory);
         }

@@ -203,6 +203,50 @@ static BOOL ReadSection(const WCHAR *path, const WCHAR *section, WCHAR *text)
     return salt[0] != L'\0';
 }
 
+#define CHANGE_SECTION L"LockChange"
+
+/* Size and time of the notes file: it is replaced whole by a save, so either says it was written. */
+static BOOL NotesMark(const WCHAR *path, WCHAR *mark, size_t capacity)
+{
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &data)) return FALSE;
+    swprintf_s(mark, capacity, L"%08lX%08lX%08lX", (unsigned long)data.nFileSizeLow,
+               (unsigned long)data.ftLastWriteTime.dwHighDateTime, (unsigned long)data.ftLastWriteTime.dwLowDateTime);
+    return TRUE;
+}
+
+BOOL NotesBeginLockChange(const WCHAR *settings_path, const WCHAR *notes_path)
+{
+    WCHAR text[LOCK_SECTION_CHARS], mark[40];
+    if (!ReadSection(settings_path, L"Lock", text) || !NotesMark(notes_path, mark, _countof(mark))) return FALSE;
+    size_t at = 0;
+    while (text[at]) at += wcslen(text + at) + 1;
+    if (at + 64 >= LOCK_SECTION_CHARS) return FALSE;
+    swprintf_s(text + at, LOCK_SECTION_CHARS - at, L"NotesMark=%s", mark);
+    text[at + wcslen(text + at) + 1] = L'\0';
+    return WritePrivateProfileSectionW(CHANGE_SECTION, text, settings_path);
+}
+
+void NotesEndLockChange(const WCHAR *settings_path)
+{
+    WritePrivateProfileStringW(CHANGE_SECTION, NULL, NULL, settings_path);
+}
+
+int NotesFinishInterruptedLockChange(const WCHAR *settings_path, const WCHAR *notes_path)
+{
+    WCHAR text[LOCK_SECTION_CHARS], before[40], mark[40];
+    if (!ReadSection(settings_path, CHANGE_SECTION, text) || !NotesMark(notes_path, mark, _countof(mark))) return 0;
+    GetPrivateProfileStringW(CHANGE_SECTION, L"NotesMark", L"", before, (DWORD)_countof(before), settings_path);
+    int result = 2;
+    if (wcscmp(before, mark) == 0) {
+        if (!WritePrivateProfileSectionW(L"Lock", text, settings_path)) return 0; /* tried again next time */
+        WritePrivateProfileStringW(L"Lock", L"NotesMark", NULL, settings_path);
+        result = 1;
+    }
+    NotesEndLockChange(settings_path);
+    return result;
+}
+
 BOOL NotesKeepLockSettings(const WCHAR *settings_path, const WCHAR *kept_path)
 {
     BOOL any = FALSE, ok = TRUE;
@@ -225,6 +269,33 @@ static BOOL SaltKnown(const WCHAR *settings_path, const WCHAR *salt)
         if (_wcsicmp(other, salt) == 0) return TRUE;
     }
     return FALSE;
+}
+
+BOOL NotesAddLockSettings(const WCHAR *settings_path, const WCHAR *kept_path)
+{
+    /* what the file has now, read before it is written over */
+    static WCHAR had[10][LOCK_SECTION_CHARS], salts[10][80];
+    BOOL present[10];
+    for (int i = 0; i <= 9; ++i) {
+        WCHAR section[16] = L"Lock";
+        if (i) swprintf_s(section, _countof(section), L"LockOld%d", i);
+        present[i] = ReadSection(kept_path, section, had[i]);
+        GetPrivateProfileStringW(section, L"Salt", L"", salts[i], (DWORD)_countof(salts[i]), kept_path);
+    }
+    if (!NotesKeepLockSettings(settings_path, kept_path)) return FALSE;
+    BOOL ok = TRUE;
+    for (int i = 0; i <= 9; ++i) {
+        if (!present[i] || SaltKnown(kept_path, salts[i])) continue;
+        for (int slot = 1; slot <= 9; ++slot) {
+            WCHAR free_section[16], used[80];
+            swprintf_s(free_section, _countof(free_section), L"LockOld%d", slot);
+            GetPrivateProfileStringW(free_section, L"Salt", L"", used, (DWORD)_countof(used), kept_path);
+            if (used[0]) continue;
+            ok = WritePrivateProfileSectionW(free_section, had[i], kept_path) && ok;
+            break;
+        }
+    }
+    return ok;
 }
 
 BOOL NotesBringBackLockSettings(const WCHAR *kept_path, const WCHAR *settings_path)

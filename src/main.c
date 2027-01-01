@@ -11,6 +11,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <mmsystem.h>
+#include <wtsapi32.h>
 #ifdef _MSC_VER
 #include "gdiplus_c_shim.h"
 #else
@@ -35,11 +36,13 @@
 #include "excel_paste.h"
 #include "tables.h"
 #include "onenote.h"
+#include "onenote_ink.h"
 #include "links.h"
 #include "notes_file.h"
 #include <shlwapi.h>
 #include "main_menu.h"
 #include "note_lock.h"
+#include "sealed_files.h"
 #include "sketch.h"
 #include "spell_review.h"
 #include "noted_resources.h"
@@ -48,6 +51,9 @@
 #include "code_dialog.h"
 #include "shapes.h"
 #include "crash_report.h"
+#include "ai_setup.h"
+#include "ai_ui.h"
+#include "ocr.h"
 #include "update_ui.h"
 #include "i18n.h"
 
@@ -75,6 +81,7 @@
 #define WM_TRAYICON (WM_APP + 1)
 #define WM_NOTED_EXIT (WM_APP + 2)
 #define WM_NOTED_RESTORE_STYLE (WM_APP + 3)
+#define WM_NOTED_PROTECT (WM_APP + 48) /* to the manager, once after start */
 #define WM_NOTED_REPAINT (WM_APP + 9) /* a note was just shown: make its text area paint */
 #define RENAME_EXTRA_CLICK_MS 1000u
 #define COLOR_SWATCH_MENU_WIDTH 6u   /* a little square: Windows adds the check mark column */
@@ -337,7 +344,16 @@ typedef struct {
     BOOL underlined;
 } LinkUnderlineFormat;
 
+/* A file of a locked note, kept encrypted under a key of its own (which is inside the note's text). */
+typedef struct {
+    BYTE place; /* 0: attachments, 1: pictures */
+    BYTE key[SEALED_KEY_BYTES];
+    WCHAR name[MAX_PATH];
+} SealedName;
+
 struct Note {
+    SealedName *files;
+    int file_count;
     HWND window;
     HWND editor;
     HMENU menu;
@@ -470,14 +486,17 @@ static BOOL RunTableCommand(HWND window, HWND editor, UINT command);
 static void ShapesFilePath(WCHAR *path, size_t capacity);
 static BOOL ShowPictureContextMenu(Note *note, HWND editor, POINT screen);
 static BOOL PictureDoubleClick(Note *note, HWND editor, LPARAM lparam);
+static void CopyPictureText(HWND window, Note *note, HWND editor, BOOL in_text);
 static BOOL GetBackupFolder(WCHAR *path, size_t capacity);
 static int g_code_language; /* the language last chosen in the code window */
 static BOOL SaveAllNotes(HWND owner, BOOL report_error);
 static BOOL LoadNotes(HWND owner);
+static int g_unfinished_change; /* what NotesFinishInterruptedLockChange found at start */
 static void ScheduleSave(void);
 static Note *CreateNote(const WCHAR *text);
 static void SetNoteMenuVisible(Note *note, BOOL visible);
 static void MarkNoteModified(Note *note);
+static BOOL GetFoldersPath(WCHAR *path, size_t capacity);
 static void RefreshNoteList(void);
 static void FormatAlarmFriendly(const Note *note, WCHAR *text, size_t capacity);
 static void ShowStatusMessage(const WCHAR *text);
@@ -519,7 +538,14 @@ static void PaneShowSearchHit(void);
 #define ID_SEARCH_TIMER 11
 #define ID_KEEP_NOTES_TIMER 12
 static void HistoryMaybeSnapshot(Note *note, const BYTE *rtf, size_t length);
+static void DestroyNotesForGood(Note **notes, int count);
+static BYTE *ReadWholeFile(const WCHAR *path, size_t *length);
+static void ForOldCopies(void (*with)(const WCHAR *path, void *data), void *data);
+static BOOL ScrubOneBackup(const WCHAR *path, const FILETIME *created, int created_count);
+static BOOL AskLockPassword(HWND owner, const WCHAR *message);
 static void HistoryDeleteFor(const Note *note);
+static void HistoryDeleteLocked(Note *note);
+static ULONGLONG HistoryTicks(FILETIME time);
 static void HistoryEnsureBaselines(void);
 static void ShowVersionHistory(HWND owner, Note *note);
 static void BulkSetTags(Note **notes, int count, HWND owner);
@@ -541,6 +567,7 @@ static void AppendListKinds(HMENU menu, int current);
 static WCHAR CharAt(HWND editor, LONG index);
 static BOOL IsDarkColor(COLORREF color);
 static BOOL NoteExists(const Note *wanted);
+static void PutClipboardBytes(UINT format, const void *data, size_t bytes);
 static void SaveSettings(void);
 static void NoteEditorChanged(Note *note);
 static void PaneNoteDestroyed(Note *note);
@@ -746,7 +773,7 @@ static void ShowFileError(HWND owner, const WCHAR *operation)
     WCHAR message[384];
     swprintf_s(message, _countof(message),
              L"Noted could not %s its notes file.\n\n%s", Tr(operation),
-             g_data_path[0] ? g_data_path : L"(unknown path)");
+             g_data_path[0] ? g_data_path : Tr(L"(unknown path)"));
     MessageBoxW(owner, message, APP_TITLE, MB_OK | MB_ICONERROR);
 }
 
@@ -1620,6 +1647,12 @@ static void HideNote(Note *note)
     }
 }
 
+/* The title of a locked note is encrypted with it: while it is shut it is "Locked note". */
+static const WCHAR *TitleOrLocked(const Note *note)
+{
+    return note->sealed && !note->title[0] ? Tr(L"Locked note") : ShownName(note->title);
+}
+
 static void SetNoteWindowTitle(Note *note)
 {
     if (!note || !note->window) {
@@ -1652,6 +1685,10 @@ static void RenameNote(Note *note, HWND owner)
     }
 
     if (!owner) owner = note->window;
+    if (note->sealed) {
+        MessageBoxW(owner, L"Unlock this note to rename it.", APP_TITLE, MB_OK | MB_ICONINFORMATION);
+        return;
+    }
     WCHAR title[MAX_NOTE_TITLE_CHARS];
     wcscpy_s(title, _countof(title), note->title);
     if (!PromptForText(owner, L"Rename note", title,
@@ -1812,6 +1849,8 @@ static Note *CreateNote(const WCHAR *text)
         free(note->initial_rtf);
         free(note->link_text_snapshot);
         FreeNoteLinks(note->links);
+        if (note->files) SecureZeroMemory(note->files, (size_t)note->file_count * sizeof(*note->files));
+        free(note->files);
         free(note);
         MessageBoxW(g_manager, L"Noted could not create a note window.",
                     APP_TITLE, MB_OK | MB_ICONERROR);
@@ -2232,6 +2271,12 @@ static void UpdateNoteLinksAfterChange(Note *note)
             if (clear_start < 0) clear_start = 0;
             if (clear_end > new_length) clear_end = new_length;
             SetLinkFormatting(note, clear_start, clear_end, FALSE);
+            if (note->hovered_link == link) { /* it goes: forget that the mouse is over it */
+                free(note->hovered_underline);
+                note->hovered_link = NULL;
+                note->hovered_underline = NULL;
+                note->hovered_underline_length = 0;
+            }
             *current = link->next;
             link->next = NULL;
             FreeNoteLinks(link);
@@ -2279,7 +2324,6 @@ static size_t HistoryTextLength(const BYTE *data, size_t length, const char **sh
  * the pictures folder. Each is its file name, a zero byte, 4 bytes of length, then the file. */
 #define SEAL_PICTURES_MARK "\r\n%%NOTED-PICTURES%%\r\n"
 #define SEAL_MAX_PICTURES 512
-static int g_seal_left_out; /* pictures too big to go inside the last notes that were locked */
 /* Picture files that are inside a locked note now; removed after the next successful save. */
 static WCHAR g_dropped_pictures[SEAL_MAX_PICTURES * 2][40];
 static int g_dropped_count;
@@ -2299,7 +2343,12 @@ static BYTE *RtfWithShapes(const BYTE *rtf, size_t length, ShapeSet *shapes, siz
                            WCHAR (*embedded)[40], int *embedded_count)
 {
     char *text = ShapesSerialize(shapes);
-    size_t text_length = text ? strlen(text) : 0;
+    if (!text) { /* drawings that cannot be written out must not be left behind */
+        *out_length = 0;
+        if (embedded_count) *embedded_count = 0;
+        return NULL;
+    }
+    size_t text_length = strlen(text);
     const size_t mark = sizeof(SEAL_SHAPES_MARK) - 1, picture_mark = sizeof(SEAL_PICTURES_MARK) - 1;
     size_t capacity = length + mark + text_length + picture_mark + 4096;
     BYTE *joined = (BYTE *)malloc(capacity);
@@ -2365,7 +2414,6 @@ static BYTE *RtfWithShapes(const BYTE *rtf, size_t length, ShapeSet *shapes, siz
             }
             CloseHandle(file);
         }
-        if (embedded && embedded_count) g_seal_left_out += count - *embedded_count;
         *out_length = n;
     }
     if (text) {
@@ -2373,6 +2421,588 @@ static BYTE *RtfWithShapes(const BYTE *rtf, size_t length, ShapeSet *shapes, siz
         free(text);
     }
     return joined;
+}
+
+/* A locked note's link addresses are as private as its text: they go at the very end of the sealed
+ * bytes, written as in the notes file, followed by their size and a mark. */
+#define SEAL_LINKS_MARK "NTDLINKS"
+
+/* The title of a locked note follows its links, the same way. */
+#define SEAL_TITLE_MARK "NTDTITLE"
+
+static BOOL AppendSealedTail(BYTE **data, size_t *length, const BYTE *tail, size_t tail_length,
+                             const char *tail_mark)
+{
+    if (!tail_length) return TRUE;
+    BYTE *bigger = (BYTE *)malloc(*length + tail_length + 12);
+    if (!bigger) return FALSE;
+    memcpy(bigger, *data, *length);
+    memcpy(bigger + *length, tail, tail_length);
+    DWORD size32 = (DWORD)tail_length;
+    memcpy(bigger + *length + tail_length, &size32, 4);
+    memcpy(bigger + *length + tail_length + 4, tail_mark, 8);
+    SecureZeroMemory(*data, *length);
+    free(*data);
+    *data = bigger;
+    *length += tail_length + 12;
+    return TRUE;
+}
+
+static BOOL AppendSealedLinks(BYTE **data, size_t *length, const BYTE *links, size_t links_length)
+{
+    return AppendSealedTail(data, length, links, links_length, SEAL_LINKS_MARK);
+}
+
+static BOOL AppendSealedTitle(BYTE **data, size_t *length, const WCHAR *title)
+{
+    return AppendSealedTail(data, length, (const BYTE *)title, wcslen(title) * sizeof(WCHAR), SEAL_TITLE_MARK);
+}
+
+static size_t SealedTitleSize(const BYTE *plain, size_t length)
+{
+    DWORD size32 = 0;
+    if (length < 12 || memcmp(plain + length - 8, SEAL_TITLE_MARK, 8) != 0) return 0;
+    memcpy(&size32, plain + length - 12, 4);
+    return size32 <= length - 12 ? (size_t)size32 + 12 : 0;
+}
+
+/* `size` is what SealedTitleSize gave for the same bytes. */
+static void TakeSealedTitle(WCHAR title[MAX_NOTE_TITLE_CHARS], const BYTE *plain, size_t length, size_t size)
+{
+    size_t chars = (size - 12) / sizeof(WCHAR);
+    if (chars >= MAX_NOTE_TITLE_CHARS) chars = MAX_NOTE_TITLE_CHARS - 1;
+    memcpy(title, plain + length - size, chars * sizeof(WCHAR));
+    title[chars] = L'\0';
+}
+
+/* A title that says something about its note. */
+static BOOL TitleTells(const WCHAR *title)
+{
+    return title[0] && wcscmp(title, L"Untitled note") != 0;
+}
+
+/* Whether a link can be written so that the file can be read again. */
+static BOOL LinkCanBeSaved(const NoteLink *link)
+{
+    size_t chars = link->target ? wcslen(link->target) : 0;
+    return link->start >= 0 && link->end > link->start && link->end <= MAX_TEXT_CHARS && chars > 0 &&
+           chars <= MAX_LINK_TARGET_CHARS;
+}
+
+/* A damaged link is dropped: it must never stop all the notes from being saved. */
+static void DropBadLinks(Note *note)
+{
+    for (NoteLink **current = &note->links; *current;) {
+        NoteLink *link = *current;
+        if (LinkCanBeSaved(link)) {
+            current = &link->next;
+            continue;
+        }
+        if (note->hovered_link == link) {
+            free(note->hovered_underline);
+            note->hovered_link = NULL;
+            note->hovered_underline = NULL;
+            note->hovered_underline_length = 0;
+        }
+        *current = link->next;
+        link->next = NULL;
+        FreeNoteLinks(link);
+    }
+}
+
+static BOOL AppendNoteLinks(BYTE **data, size_t *length, const NoteLink *links)
+{
+    size_t size = 0;
+    for (const NoteLink *link = links; link; link = link->next) {
+        if (!LinkCanBeSaved(link)) continue;
+        size += sizeof(FileLinkV4) + (link->target ? wcslen(link->target) : 0) * sizeof(WCHAR);
+    }
+    if (!size) return TRUE;
+    BYTE *raw = (BYTE *)malloc(size), *at = raw;
+    if (!raw) return FALSE;
+    for (const NoteLink *link = links; link; link = link->next) {
+        if (!LinkCanBeSaved(link)) continue;
+        size_t chars = link->target ? wcslen(link->target) : 0;
+        FileLinkV4 record = { link->start, link->end, (DWORD)chars };
+        memcpy(at, &record, sizeof(record));
+        at += sizeof(record);
+        if (chars) memcpy(at, link->target, chars * sizeof(WCHAR));
+        at += chars * sizeof(WCHAR);
+    }
+    BOOL ok = AppendSealedLinks(data, length, raw, size);
+    SecureZeroMemory(raw, size);
+    free(raw);
+    return ok;
+}
+
+/* How many bytes at the end of a decrypted note are its links (none in notes locked before this). */
+static size_t SealedLinksSize(const BYTE *plain, size_t length)
+{
+    DWORD size32 = 0;
+    if (length < 12 || memcmp(plain + length - 8, SEAL_LINKS_MARK, 8) != 0) return 0;
+    memcpy(&size32, plain + length - 12, 4);
+    return size32 <= length - 12 ? (size_t)size32 + 12 : 0;
+}
+
+static void TakeSealedLinks(Note *note, const BYTE *links, size_t size)
+{
+    FreeNoteLinks(note->links);
+    note->links = NULL;
+    NoteLink **tail = &note->links;
+    for (size_t pos = 0; pos + sizeof(FileLinkV4) <= size;) {
+        FileLinkV4 record;
+        memcpy(&record, links + pos, sizeof(record));
+        pos += sizeof(record);
+        size_t chars = record.target_length;
+        if (!chars || chars > MAX_LINK_TARGET_CHARS || pos + chars * sizeof(WCHAR) > size) break;
+        NoteLink *link = (NoteLink *)calloc(1, sizeof(NoteLink));
+        WCHAR *target = (WCHAR *)calloc(chars + 1, sizeof(WCHAR));
+        if (!link || !target) {
+            free(link);
+            free(target);
+            break;
+        }
+        memcpy(target, links + pos, chars * sizeof(WCHAR));
+        pos += chars * sizeof(WCHAR);
+        link->start = record.start;
+        link->end = record.end;
+        link->target = target;
+        *tail = link;
+        tail = &link->next;
+    }
+}
+
+/* ---- attached files of notes deleted for good ----
+ * Their names wait here until the notes file without those notes is safely written. */
+#define ATTACHMENT_LINK L"noted-attachment:"
+#define MAX_ORPHAN_FILES 256
+static BOOL AttachmentsFolder(WCHAR *path, size_t capacity);
+static WCHAR g_orphan_files[MAX_ORPHAN_FILES][MAX_PATH];
+static int g_orphan_count;
+
+static void QueueAttachments(const Note *note)
+{
+    for (const NoteLink *link = note->links; link && g_orphan_count < MAX_ORPHAN_FILES; link = link->next) {
+        if (!link->target || _wcsnicmp(link->target, ATTACHMENT_LINK, wcslen(ATTACHMENT_LINK)) != 0) continue;
+        const WCHAR *name = link->target + wcslen(ATTACHMENT_LINK);
+        if (!name[0] || wcspbrk(name, L"\\/:*?\"<>|") || wcslen(name) >= MAX_PATH) continue;
+        wcscpy_s(g_orphan_files[g_orphan_count++], MAX_PATH, name);
+    }
+}
+
+static void WaitForAttachmentCopy(void);
+static void RemoveOrphanAttachments(void)
+{
+    WCHAR folder[MAX_PATH];
+    if (!g_orphan_count || !AttachmentsFolder(folder, _countof(folder))) return;
+    for (int i = 0; i < g_orphan_count; ++i) {
+        BOOL used = FALSE;
+        for (Note *note = g_notes; note && !used; note = note->next) {
+            /* what a shut locked note links to cannot be read: keep the file */
+            if (note->sealed) used = TRUE;
+            for (NoteLink *link = note->links; link && !used; link = link->next) {
+                if (link->target && _wcsnicmp(link->target, ATTACHMENT_LINK, wcslen(ATTACHMENT_LINK)) == 0 &&
+                    _wcsicmp(link->target + wcslen(ATTACHMENT_LINK), g_orphan_files[i]) == 0) {
+                    used = TRUE;
+                }
+            }
+        }
+        if (used) continue;
+        WCHAR path[MAX_PATH * 2];
+        swprintf_s(path, _countof(path), L"%s\\%s", folder, g_orphan_files[i]);
+        DeleteFileW(path);
+    }
+    g_orphan_count = 0;
+}
+
+/* ---- the files of locked notes ----
+ * An attached file (and a picture too big to go inside the text) is encrypted into "<note>~<name>.locked"
+ * beside the original, and the original is erased once the note holding the key is safely saved. */
+#define SEAL_FILES_MARK "NTDFILES"
+#define MAX_ERASE 512
+static WCHAR g_erase[MAX_ERASE][MAX_PATH * 2];
+static int g_erase_count;
+static int g_still_readable; /* files of notes being locked that could not be encrypted */
+
+static BOOL SealedFolder(int place, WCHAR *path, size_t capacity)
+{
+    if (place == 1) return PictureDirPath(path, capacity);
+    return AttachmentsFolder(path, capacity);
+}
+
+static BOOL BackupAttachments(WCHAR *path, size_t capacity)
+{
+    if (!GetBackupFolder(path, capacity)) return FALSE;
+    wcscat_s(path, capacity, L"\\attachments");
+    CreateDirectoryW(path, NULL);
+    return TRUE;
+}
+
+static void LockedName(WCHAR *path, size_t capacity, const WCHAR *folder, FILETIME made, const WCHAR *name,
+                       const WCHAR *end)
+{
+    swprintf_s(path, capacity, L"%s\\%08lX%08lX~%s%s", folder, (unsigned long)made.dwHighDateTime,
+               (unsigned long)made.dwLowDateTime, name, end);
+}
+
+static BOOL FileExists(const WCHAR *path)
+{
+    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+static void ForNoteFiles(const WCHAR *folder, FILETIME made,
+                         void (*with)(const WCHAR *path, const WCHAR *folder, const WCHAR *name, void *data), void *data);
+
+static void QueueErase(const WCHAR *path)
+{
+    for (int i = 0; i < g_erase_count; ++i) {
+        if (_wcsicmp(g_erase[i], path) == 0) return;
+    }
+    if (g_erase_count < MAX_ERASE && wcslen(path) < MAX_PATH * 2) wcscpy_s(g_erase[g_erase_count++], MAX_PATH * 2, path);
+}
+
+static void UnqueueErase(const WCHAR *path)
+{
+    for (int i = 0; i < g_erase_count; ++i) {
+        if (_wcsicmp(g_erase[i], path) != 0) continue;
+        wcscpy_s(g_erase[i], MAX_PATH * 2, g_erase[--g_erase_count]);
+        return;
+    }
+}
+
+/* After a safe save. A file another program holds open stays queued, and the user is told. */
+static void EraseQueued(void)
+{
+    int left = 0;
+    for (int i = 0; i < g_erase_count; ++i) {
+        if (EraseFile(g_erase[i])) continue;
+        if (left != i) wcscpy_s(g_erase[left], MAX_PATH * 2, g_erase[i]);
+        ++left;
+    }
+    if (left) {
+        ShowStatusMessage(L"Some files of a locked note are open in another program and can still be read. "
+                          L"Close them, then lock again.");
+    }
+    g_erase_count = left;
+}
+
+static const WCHAR *LinkedFile(const NoteLink *link)
+{
+    if (!link->target || _wcsnicmp(link->target, ATTACHMENT_LINK, wcslen(ATTACHMENT_LINK)) != 0) return NULL;
+    const WCHAR *name = link->target + wcslen(ATTACHMENT_LINK);
+    return name[0] && !wcspbrk(name, L"\\/:*?\"<>|") && wcslen(name) < MAX_PATH - 40 ? name : NULL;
+}
+
+static BOOL NoteLinksFile(const Note *note, const WCHAR *name)
+{
+    for (const NoteLink *link = note->links; link; link = link->next) {
+        const WCHAR *linked = LinkedFile(link);
+        if (linked && _wcsicmp(linked, name) == 0) return TRUE;
+    }
+    return FALSE;
+}
+
+/* A file that a note without a lock also links to stays readable. */
+static BOOL FileIsShared(const Note *but, const WCHAR *name)
+{
+    for (const Note *note = g_notes; note; note = note->next) {
+        if (note != but && !note->locked && NoteLinksFile(note, name)) return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOL SealedFolder(int place, WCHAR *path, size_t capacity);
+static void LockedName(WCHAR *path, size_t capacity, const WCHAR *folder, FILETIME made, const WCHAR *name,
+                       const WCHAR *end);
+
+/* May the readable file be erased? 0: yes. 1: no, a note without a lock uses it, or a note locked by an
+ * earlier build that has no encrypted copy of it. 2: not yet, a note being locked has not made its copy. */
+static int FileStillNeeded(const Note *but, const WCHAR *name)
+{
+    int needed = 0;
+    WCHAR folder[MAX_PATH], copy[MAX_PATH * 2];
+    for (const Note *note = g_notes; note; note = note->next) {
+        if (note == but || !NoteLinksFile(note, name)) continue;
+        if (!note->locked) return 1;
+        if (!SealedFolder(0, folder, _countof(folder))) return 1;
+        LockedName(copy, _countof(copy), folder, note->created, name, L".locked");
+        if (GetFileAttributesW(copy) != INVALID_FILE_ATTRIBUTES) continue;
+        if (note->sealed) return 1;
+        needed = 2;
+    }
+    return needed;
+}
+
+static SealedName *SealedEntry(Note *note, int place, const WCHAR *name, BOOL add)
+{
+    for (int i = 0; i < note->file_count; ++i) {
+        if (note->files[i].place == place && _wcsicmp(note->files[i].name, name) == 0) return &note->files[i];
+    }
+    if (!add || wcslen(name) >= MAX_PATH) return NULL;
+    SealedName *more = (SealedName *)malloc(((size_t)note->file_count + 1) * sizeof(SealedName));
+    if (!more) return NULL;
+    SealedName *entry = &more[note->file_count];
+    memset(entry, 0, sizeof(*entry));
+    entry->place = (BYTE)place;
+    wcscpy_s(entry->name, _countof(entry->name), name);
+    if (!SealedNewKey(entry->key)) {
+        free(more);
+        return NULL;
+    }
+    if (note->file_count) {
+        memcpy(more, note->files, (size_t)note->file_count * sizeof(SealedName));
+        SecureZeroMemory(note->files, (size_t)note->file_count * sizeof(SealedName));
+    }
+    free(note->files);
+    note->files = more;
+    return &note->files[note->file_count++];
+}
+
+static void ForgetSealedNames(Note *note)
+{
+    if (note->files) SecureZeroMemory(note->files, (size_t)note->file_count * sizeof(SealedName));
+    free(note->files);
+    note->files = NULL;
+    note->file_count = 0;
+}
+
+/* Brings the encrypted copy of one file up to date. With `drop`, its readable copies are to be erased. */
+static void SealOne(Note *note, int place, const WCHAR *name, BOOL drop)
+{
+    WCHAR folder[MAX_PATH], plain[MAX_PATH * 2], locked[MAX_PATH * 2];
+    if (!SealedFolder(place, folder, _countof(folder))) return;
+    swprintf_s(plain, _countof(plain), L"%s\\%s", folder, name);
+    LockedName(locked, _countof(locked), folder, note->created, name, L".locked");
+    SealedName *entry = SealedEntry(note, place, name, FALSE);
+    BOOL fresh = !entry;
+    if (fresh) entry = SealedEntry(note, place, name, FileExists(plain));
+    if (!entry) return;
+    UnqueueErase(locked); /* in use again, also when the lock was taken off a moment ago */
+    WIN32_FILE_ATTRIBUTE_DATA from, to;
+    /* a new key opens no copy made before it, however recent that copy is */
+    if (GetFileAttributesExW(plain, GetFileExInfoStandard, &from) &&
+        (fresh || !GetFileAttributesExW(locked, GetFileExInfoStandard, &to) ||
+         CompareFileTime(&from.ftLastWriteTime, &to.ftLastWriteTime) > 0) &&
+        !SealFile(plain, locked, entry->key)) {
+        if (fresh) {
+            EraseFile(locked);
+            SecureZeroMemory(entry, sizeof(*entry));
+            --note->file_count;
+        }
+        if (drop) ++g_still_readable;
+        return;
+    }
+    WCHAR kept[MAX_PATH], copy[MAX_PATH * 2], old[MAX_PATH * 2];
+    if (place == 0 && FileExists(locked) && BackupAttachments(kept, _countof(kept))) {
+        LockedName(copy, _countof(copy), kept, note->created, name, L".locked");
+        CopyFileW(locked, copy, FALSE);
+        swprintf_s(old, _countof(old), L"%s\\%s", kept, name);
+        if (drop && FileExists(copy) && !FileIsShared(note, name)) QueueErase(old);
+    }
+    if (drop && FileExists(plain) && FileExists(locked)) QueueErase(plain);
+}
+
+/* A picture that went inside the text and has since been taken out of the note. */
+typedef struct {
+    WCHAR (*shown)[40];
+    int count;
+} Shown;
+
+static void DropUnusedPicture(const WCHAR *path, const WCHAR *folder, const WCHAR *name, void *data)
+{
+    const Shown *pictures = (const Shown *)data;
+    for (int i = 0; i < pictures->count; ++i) {
+        if (_wcsicmp(pictures->shown[i], name) == 0) return;
+    }
+    size_t length = wcslen(path);
+    if (length < 7 || _wcsicmp(path + length - 7, L".sealed") != 0) return;
+    WCHAR plain[MAX_PATH * 2];
+    swprintf_s(plain, _countof(plain), L"%s\\%s", folder, name);
+    QueueErase(plain);
+    QueueErase(path);
+}
+
+/* What the note had and no longer uses must not stay behind, readable or not. */
+static void DropUnusedFiles(Note *note, WCHAR (*shown)[40], int shown_count)
+{
+    for (int i = 0; i < note->file_count; ++i) {
+        const SealedName *entry = &note->files[i];
+        BOOL used = entry->place == 0 && NoteLinksFile(note, entry->name);
+        for (int k = 0; entry->place == 1 && k < shown_count && !used; ++k) used = _wcsicmp(shown[k], entry->name) == 0;
+        if (used) continue;
+        WCHAR folder[MAX_PATH], path[MAX_PATH * 2];
+        if (!SealedFolder(entry->place, folder, _countof(folder))) continue;
+        LockedName(path, _countof(path), folder, note->created, entry->name, L".locked");
+        QueueErase(path);
+        swprintf_s(path, _countof(path), L"%s\\%s", folder, entry->name);
+        if (entry->place == 1 || !FileStillNeeded(note, entry->name)) QueueErase(path);
+        SecureZeroMemory(&note->files[i], sizeof(note->files[i]));
+        note->files[i--] = note->files[--note->file_count];
+    }
+    Shown pictures = { shown, shown_count };
+    WCHAR folder[MAX_PATH];
+    if (PictureDirPath(folder, _countof(folder))) ForNoteFiles(folder, note->created, DropUnusedPicture, &pictures);
+}
+
+/* Every file the note has. `embedded` are the pictures that went inside its encrypted text. */
+static void UpdateSealedFiles(Note *note, WCHAR (*embedded)[40], int embedded_count, BOOL drop)
+{
+    for (const NoteLink *link = note->links; link; link = link->next) {
+        const WCHAR *name = LinkedFile(link);
+        if (!name) continue;
+        /* a shared one is encrypted too, so this note keeps it whatever becomes of the other */
+        BOOL shared = FileIsShared(note, name);
+        int needed = FileStillNeeded(note, name);
+        SealOne(note, 0, name, drop && !needed);
+        if (drop && (shared || needed == 1)) ++g_still_readable;
+    }
+    static WCHAR shown[SEAL_MAX_PICTURES][40];
+    int count = ShapesPictureNames(note->shapes, shown, SEAL_MAX_PICTURES);
+    WCHAR folder[MAX_PATH], marker[MAX_PATH * 2];
+    if (!PictureDirPath(folder, _countof(folder))) return;
+    if (drop) DropUnusedFiles(note, shown, count);
+    for (int i = 0; i < count; ++i) {
+        BOOL inside = FALSE;
+        for (int k = 0; k < embedded_count && !inside; ++k) inside = _wcsicmp(embedded[k], shown[i]) == 0;
+        if (!inside) {
+            SealOne(note, 1, shown[i], drop);
+            continue;
+        }
+        /* so that a copy left behind by a crash is known for what it is at the next start */
+        LockedName(marker, _countof(marker), folder, note->created, shown[i], L".sealed");
+        HANDLE file = CreateFileW(marker, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+    }
+}
+
+static BOOL AppendSealedFiles(BYTE **data, size_t *length, const Note *note)
+{
+    size_t size = 0;
+    for (int i = 0; i < note->file_count; ++i) {
+        size += 3 + wcslen(note->files[i].name) * sizeof(WCHAR) + SEALED_KEY_BYTES;
+    }
+    if (!size) return TRUE;
+    BYTE *bigger = (BYTE *)malloc(*length + size + 12), *at;
+    if (!bigger) return FALSE;
+    memcpy(bigger, *data, *length);
+    at = bigger + *length;
+    for (int i = 0; i < note->file_count; ++i) {
+        WORD chars = (WORD)wcslen(note->files[i].name);
+        *at++ = note->files[i].place;
+        memcpy(at, &chars, 2);
+        at += 2;
+        memcpy(at, note->files[i].name, chars * sizeof(WCHAR));
+        at += chars * sizeof(WCHAR);
+        memcpy(at, note->files[i].key, SEALED_KEY_BYTES);
+        at += SEALED_KEY_BYTES;
+    }
+    DWORD size32 = (DWORD)size;
+    memcpy(at, &size32, 4);
+    memcpy(at + 4, SEAL_FILES_MARK, 8);
+    SecureZeroMemory(*data, *length);
+    free(*data);
+    *data = bigger;
+    *length += size + 12;
+    return TRUE;
+}
+
+/* Reads the list at the end of `plain` into the note; returns how many bytes it took. */
+static size_t TakeSealedFiles(Note *note, const BYTE *plain, size_t length)
+{
+    DWORD size32 = 0;
+    if (length < 12 || memcmp(plain + length - 8, SEAL_FILES_MARK, 8) != 0) return 0;
+    memcpy(&size32, plain + length - 12, 4);
+    if (size32 > length - 12) return 0;
+    const BYTE *at = plain + length - 12 - size32, *end = plain + length - 12;
+    ForgetSealedNames(note);
+    while (end - at >= 3) {
+        BYTE place = *at++;
+        WORD chars = 0;
+        memcpy(&chars, at, 2);
+        at += 2;
+        if (!chars || chars >= MAX_PATH || (size_t)(end - at) < chars * sizeof(WCHAR) + SEALED_KEY_BYTES) break;
+        WCHAR name[MAX_PATH] = { 0 };
+        memcpy(name, at, chars * sizeof(WCHAR));
+        at += chars * sizeof(WCHAR);
+        SealedName *entry = wcspbrk(name, L"\\/:*?\"<>|") ? NULL : SealedEntry(note, place == 1, name, TRUE);
+        if (entry) memcpy(entry->key, at, SEALED_KEY_BYTES);
+        at += SEALED_KEY_BYTES;
+    }
+    return (size_t)size32 + 12;
+}
+
+/* The readable files of a note being opened. FALSE when a picture could not be brought back. */
+static BOOL RestoreSealedFiles(Note *note)
+{
+    BOOL pictures = TRUE;
+    for (int i = 0; i < note->file_count; ++i) {
+        SealedName *entry = &note->files[i];
+        WCHAR folder[MAX_PATH], plain[MAX_PATH * 2], locked[MAX_PATH * 2];
+        if (!SealedFolder(entry->place, folder, _countof(folder))) continue;
+        CreateDirectoryW(folder, NULL);
+        swprintf_s(plain, _countof(plain), L"%s\\%s", folder, entry->name);
+        LockedName(locked, _countof(locked), folder, note->created, entry->name, L".locked");
+        UnqueueErase(plain);
+        if (!FileExists(plain) && FileExists(locked) && !UnsealFile(locked, plain, entry->key) && entry->place == 1) {
+            pictures = FALSE;
+        }
+    }
+    return pictures;
+}
+
+/* The lock was taken off: the readable files stay, the encrypted ones are not needed. */
+static void ReleaseSealedFiles(Note *note)
+{
+    for (int i = 0; i < note->file_count; ++i) {
+        WCHAR folder[MAX_PATH], plain[MAX_PATH * 2], locked[MAX_PATH * 2];
+        if (!SealedFolder(note->files[i].place, folder, _countof(folder))) continue;
+        swprintf_s(plain, _countof(plain), L"%s\\%s", folder, note->files[i].name);
+        LockedName(locked, _countof(locked), folder, note->created, note->files[i].name, L".locked");
+        if (FileExists(plain)) QueueErase(locked);
+    }
+    ForgetSealedNames(note);
+}
+
+/* Calls `with` for every "<note>~*" file in `folder`. */
+static void ForNoteFiles(const WCHAR *folder, FILETIME made,
+                         void (*with)(const WCHAR *path, const WCHAR *folder, const WCHAR *name, void *data), void *data)
+{
+    WCHAR pattern[MAX_PATH * 2], path[MAX_PATH * 2], name[MAX_PATH];
+    LockedName(pattern, _countof(pattern), folder, made, L"*", L"");
+    WIN32_FIND_DATAW found;
+    HANDLE find = FindFirstFileW(pattern, &found);
+    if (find == INVALID_HANDLE_VALUE) return;
+    do {
+        const WCHAR *mark = wcschr(found.cFileName, L'~');
+        if (!mark) continue;
+        wcscpy_s(name, _countof(name), mark + 1);
+        WCHAR *end = wcsrchr(name, L'.');
+        if (!end || (_wcsicmp(end, L".locked") != 0 && _wcsicmp(end, L".sealed") != 0)) continue;
+        *end = L'\0';
+        swprintf_s(path, _countof(path), L"%s\\%s", folder, found.cFileName);
+        with(path, folder, name, data);
+    } while (FindNextFileW(find, &found));
+    FindClose(find);
+}
+
+/* A readable file left beside a shut note (Noted was stopped while it was open). */
+static void DropLeftOpen(const WCHAR *path, const WCHAR *folder, const WCHAR *name, void *data)
+{
+    (void)path;
+    WCHAR plain[MAX_PATH * 2];
+    swprintf_s(plain, _countof(plain), L"%s\\%s", folder, name);
+    if (!FileStillNeeded((const Note *)data, name)) EraseFile(plain);
+}
+
+static void CleanLeftOpen(void)
+{
+    for (Note *note = g_notes; note; note = note->next) {
+        if (!note->sealed) continue;
+        for (int place = 0; place < 2; ++place) {
+            WCHAR folder[MAX_PATH];
+            if (SealedFolder(place, folder, _countof(folder))) ForNoteFiles(folder, note->created, DropLeftOpen, note);
+        }
+    }
 }
 
 /* Writes the shapes beside shapes.txt without touching it. Returns 1 when a new file is waiting, 0 when
@@ -2429,7 +3059,7 @@ static void RemoveSealedPictureFiles(void)
         if (used) continue;
         WCHAR path[MAX_PATH * 2];
         swprintf_s(path, _countof(path), L"%s\\%s", dir, g_dropped_pictures[i]);
-        DeleteFileW(path);
+        EraseFile(path);
     }
     g_dropped_count = 0;
 }
@@ -2615,10 +3245,11 @@ static BOOL SaveAllNotes(HWND owner, BOOL report_error)
         if (note->locked) any_locked = TRUE;
         if (note->folder[0] || note->trashed_day) any_folder = TRUE;
     }
-    DWORD version = any_folder ? 8u : any_locked ? 6u : 5u;
+    DWORD version = any_locked ? 9u : any_folder ? 8u : 5u;
     FileHeader header = { FILE_MAGIC, version, count };
     BOOL ok = WriteExact(file, &header, sizeof(header), 1);
     for (Note *note = g_notes; ok && note; note = note->next) {
+        DropBadLinks(note);
         DWORD link_count = CountNoteLinks(note);
         if (link_count > MAX_NOTE_LINKS) {
             ok = FALSE;
@@ -2647,8 +3278,9 @@ static BOOL SaveAllNotes(HWND owner, BOOL report_error)
                                  (note->hidden ? NOTE_HIDDEN : 0);
         record.note.created = note->created;
         record.note.modified = note->modified;
-        record.link_count = link_count;
-        wcscpy_s(record.note.title, _countof(record.note.title), note->title);
+        BOOL links_inside = note->locked && !note->sealed; /* the title goes inside too */
+        record.link_count = links_inside ? 0 : link_count;
+        if (!links_inside) wcscpy_s(record.note.title, _countof(record.note.title), note->title);
         MemoryStream content = { 0 };
         BOOL content_ok;
         if (note->sealed) {
@@ -2669,16 +3301,21 @@ static BOOL SaveAllNotes(HWND owner, BOOL report_error)
                 BYTE *sealed = NULL;
                 size_t sealed_length = 0;
                 size_t joined_length = 0;
+                static WCHAR embedded[SEAL_MAX_PICTURES][40];
+                int embedded_count = 0;
                 BYTE *joined = RtfWithShapes(content.data, content.length, note->shapes, &joined_length,
-                                             NULL, NULL);
+                                             embedded, &embedded_count);
                 if (joined) {
+                    UpdateSealedFiles(note, embedded, embedded_count, FALSE);
                     SecureZeroMemory(content.data, content.length);
                     free(content.data);
                     content.data = joined;
                     content.length = joined_length;
                 }
-                content_ok = NoteLockSeal(content.data, content.length, &sealed,
-                                          &sealed_length);
+                content_ok = joined && AppendSealedFiles(&content.data, &content.length, note) &&
+                             AppendNoteLinks(&content.data, &content.length, note->links) &&
+                             AppendSealedTitle(&content.data, &content.length, note->title) &&
+                             NoteLockSeal(content.data, content.length, &sealed, &sealed_length);
                 SecureZeroMemory(content.data, content.length);
                 free(content.data);
                 content.data = sealed;
@@ -2687,7 +3324,7 @@ static BOOL SaveAllNotes(HWND owner, BOOL report_error)
         }
         content_ok = content_ok && content.length <= MAX_RTF_BYTES;
         if (content_ok) {
-            if (note->locked) HistoryDeleteFor(note); /* no readable copy of a locked note */
+            if (note->locked) HistoryDeleteLocked(note); /* no readable copy of a locked note */
             else if (!note->sealed) HistoryMaybeSnapshot(note, content.data, content.length);
         }
         if (!content_ok) {
@@ -2696,8 +3333,12 @@ static BOOL SaveAllNotes(HWND owner, BOOL report_error)
             if (report_error) {
                 WCHAR which[MAX_NOTE_TITLE_CHARS + 160];
                 swprintf_s(which, _countof(which),
-                           L"Nothing could be saved because of the note \"%s\". If it holds large "
-                           L"pictures, remove one.", note->title);
+                           note->locked
+                               ? L"Nothing could be saved because of the note \"%s\". Free some disk space "
+                                 L"and try again."
+                               : L"Nothing could be saved because of the note \"%s\". If it holds large "
+                                 L"pictures, remove one.",
+                           note->title);
                 MessageBoxW(owner, which, APP_TITLE, MB_OK | MB_ICONERROR);
                 report_error = FALSE;
             }
@@ -2735,7 +3376,7 @@ static BOOL SaveAllNotes(HWND owner, BOOL report_error)
             ok = WriteExact(file, content.data, 1, content.length);
         }
         free(content.data);
-        for (NoteLink *link = note->links; ok && link; link = link->next) {
+        for (NoteLink *link = links_inside ? NULL : note->links; ok && link; link = link->next) {
             size_t target_length = link->target ? wcslen(link->target) : 0;
             if (link->start < 0 || link->end <= link->start ||
                 target_length == 0 || target_length > MAX_LINK_TARGET_CHARS) {
@@ -2768,11 +3409,16 @@ static BOOL SaveAllNotes(HWND owner, BOOL report_error)
     }
     if (ok) {
         RemoveSealedPictureFiles();
+        RemoveOrphanAttachments();
+        if (g_erase_count) {
+            WaitForAttachmentCopy();
+            EraseQueued();
+        }
         g_dirty = FALSE;
         return TRUE;
     }
-    DeleteFileW(temporary_path);
-    if (shapes_state == 1) DeleteFileW(shapes_waiting);
+    EraseFile(temporary_path); /* it may hold what was being unlocked */
+    if (shapes_state == 1) EraseFile(shapes_waiting);
     if (report_error) ShowFileError(owner, L"save");
     return FALSE;
 }
@@ -2780,6 +3426,21 @@ static BOOL SaveAllNotes(HWND owner, BOOL report_error)
 static BOOL ReadExact(FILE *file, void *data, size_t size, size_t count)
 {
     return fread(data, size, count, file) == count;
+}
+
+/* The creation time is how drawings, history and backups tell one note from another, so no two
+ * notes may share it (a page brought in twice from OneNote carries the same time both times). */
+#define RENUMBER_REACH 16 /* more notes than ever share one time */
+static void MakeCreatedUnique(Note *note)
+{
+    for (Note *other = g_notes; other;) {
+        if (other != note && CompareFileTime(&other->created, &note->created) == 0) {
+            if (++note->created.dwLowDateTime == 0) ++note->created.dwHighDateTime;
+            other = g_notes; /* the new time may be taken too */
+        } else {
+            other = other->next;
+        }
+    }
 }
 
 static BOOL LoadNotes(HWND owner)
@@ -2965,6 +3626,8 @@ static BOOL LoadNotes(HWND owner)
             free(note->sealed);
             free(note->link_text_snapshot);
             FreeNoteLinks(note->links);
+            if (note->files) SecureZeroMemory(note->files, (size_t)note->file_count * sizeof(*note->files));
+            free(note->files);
             free(note);
             ok = FALSE;
             break;
@@ -2981,6 +3644,12 @@ static BOOL LoadNotes(HWND owner)
         return FALSE;
     }
     g_dirty = FALSE;
+    /* notes in the Trash give way first, so drawings stay with the page that is in use */
+    for (int trashed = 1; trashed >= 0; --trashed) {
+        for (Note *note = g_notes; note; note = note->next) {
+            if (!note->locked && (note->trashed_day != 0) == (trashed != 0)) MakeCreatedUnique(note);
+        }
+    }
     return TRUE;
 }
 
@@ -3703,6 +4372,7 @@ static BOOL PlaceFolder(const WCHAR *source, const WCHAR *anchor_path, int place
         wcscpy_s(new_path, _countof(new_path), g_folders[s]);
         if (kind == FK_GROUP) wcscpy_s(new_path, _countof(new_path), name);
     }
+    if (wcslen(new_path) >= MAX_FOLDER_CHARS) return FALSE; /* too long a name to be kept */
     BOOL path_changes = _wcsicmp(new_path, g_folders[s]) != 0;
     if (path_changes && FindFolder(new_path) >= 0) {
         if (name_clash) *name_clash = TRUE;
@@ -3920,6 +4590,10 @@ static void NoteShownTitle(const Note *note, WCHAR *text, size_t capacity)
         wcscpy_s(text, capacity, ShownName(note->title));
         return;
     }
+    if (note->sealed) {
+        wcscpy_s(text, capacity, TitleOrLocked(note));
+        return;
+    }
     text[0] = L'\0';
     if (!note->sealed) NotePreview(note, text, capacity);
     if (!text[0]) wcscpy_s(text, capacity, Tr(L"Untitled note"));
@@ -3935,7 +4609,10 @@ static void ShowPaneTitle(const Note *note)
     if (untitled) NoteShownTitle(note, hint, _countof(hint));
     SendMessageW(g_pane_title, 0x1501 /* EM_SETCUEBANNER */, TRUE, (LPARAM)Tr(hint));
     /* a note in the Trash can't be edited: its box is greyed, where a hint would not show */
-    const WCHAR *text = !note ? L"" : untitled ? (note->trashed_day ? hint : L"") : note->title;
+    const WCHAR *text = !note ? L""
+                        : untitled ? (note->trashed_day ? hint : L"")
+                        : note->sealed && !note->title[0] ? Tr(L"Locked note")
+                                                          : note->title;
     WCHAR current[MAX_NOTE_TITLE_CHARS] = L"";
     GetWindowTextW(g_pane_title, current, (int)_countof(current));
     if (wcscmp(current, text) != 0) SetWindowTextW(g_pane_title, text);
@@ -3948,6 +4625,10 @@ static void NoteTreeLabel(const Note *note, WCHAR *text, size_t capacity)
     if (note->title[0] && wcscmp(note->title, L"Untitled note") != 0) {
         swprintf_s(text, capacity, L"%s%s", note->locked ? L"\U0001F512 " : L"",
                    ShownName(note->title));
+        return;
+    }
+    if (note->sealed) {
+        swprintf_s(text, capacity, L"\U0001F512 %s", TitleOrLocked(note));
         return;
     }
     NotePreview(note, text, capacity);
@@ -4397,6 +5078,36 @@ static void FindColorRuns(HWND editor, LONG from, LONG to, ColorRuns *runs)
     runs->count++;
 }
 
+/* In a table a selection that reaches over the end of a cell grows to the whole row, and painting one cell's
+ * run would then repaint its neighbours: the runs are looked for one cell at a time. */
+static void FindColorRunsByCell(HWND editor, LONG length, ColorRuns *runs)
+{
+    WCHAR *text = (WCHAR *)calloc((size_t)length + 2, sizeof(WCHAR));
+    if (!text) {
+        FindColorRuns(editor, 0, length, runs);
+        return;
+    }
+    /* the raw text has the table's own marks, so its positions are the control's */
+    GETTEXTEX raw = { (DWORD)(((size_t)length + 1) * sizeof(WCHAR)), GT_RAWTEXT, 1200, NULL, NULL };
+    LONG got = (LONG)SendMessageW(editor, EM_GETTEXTEX, (WPARAM)&raw, (LPARAM)text);
+    if (got > length) got = length;
+    BOOL table = FALSE;
+    for (LONG i = 0; i < got && !table; ++i) table = text[i] == 0x07;
+    if (!table) {
+        FindColorRuns(editor, 0, length, runs);
+    } else {
+        LONG from = 0;
+        for (LONG i = 0; i <= got; ++i) {
+            BOOL edge = i == got || text[i] == 0x07 || text[i] == 0xFFF9 || text[i] == 0xFFFB ||
+                        (text[i] == L'\r' && i && (text[i - 1] == 0xFFF9 || text[i - 1] == 0xFFFB));
+            if (!edge) continue;
+            if (i > from) FindColorRuns(editor, from, i, runs);
+            from = i + 1;
+        }
+    }
+    free(text);
+}
+
 static void ApplyToneTo(HWND editor, COLORREF color)
 {
     CHARFORMAT2W format = { 0 };
@@ -4419,7 +5130,7 @@ static void ApplyToneTo(HWND editor, COLORREF color)
     GETTEXTLENGTHEX ask = { GTL_NUMCHARS | GTL_PRECISE, 1200 };
     LONG length = (LONG)SendMessageW(editor, EM_GETTEXTLENGTHEX, (WPARAM)&ask, 0);
     ColorRuns runs = { 0 };
-    if (length > 0) FindColorRuns(editor, 0, length, &runs);
+    if (length > 0) FindColorRunsByCell(editor, length, &runs);
     SuspendEditorUndo(editor, TRUE); /* not an edit: Ctrl+Z must not step through it */
 
     SendMessageW(editor, EM_SETCHARFORMAT, SCF_DEFAULT, (LPARAM)&format);
@@ -4892,6 +5603,8 @@ static void LoadNoteIntoPane(Note *note, BOOL force)
 {
     if (!g_pane_editor) return;
     if (!force && note == g_pane_note) return;
+    /* A colour or font window is borrowing the page as its note's editor: no other note may move in. */
+    if (note != g_pane_note && g_pane_note && g_pane_note->editor == g_pane_editor) return;
     if (note != g_pane_note) FlushPaneToNote();
     g_pane_note = note;
     g_pane_syncing = TRUE;
@@ -4901,7 +5614,7 @@ static void LoadNoteIntoPane(Note *note, BOOL force)
                        Tr(L"\r\n   \U0001F512  This note is locked.\r\n\r\n"
                           L"   To read it, click Unlock on the Review tab and type "
                           L"your Noted password."));
-        SetWindowTextW(g_pane_title, note->title);
+        SetWindowTextW(g_pane_title, note->title[0] ? note->title : Tr(L"Locked note"));
         SendMessageW(g_pane_editor, EM_SETBKGNDCOLOR, FALSE, note->color);
         ApplyToneTo(g_pane_editor, note->color);
         SendMessageW(g_pane_editor, EM_EMPTYUNDOBUFFER, 0, 0);
@@ -4927,6 +5640,7 @@ static void LoadNoteIntoPane(Note *note, BOOL force)
         SendMessageW(g_pane_editor, EM_SETMODIFY, FALSE, 0);
         SendMessageW(g_pane_editor, EM_EMPTYUNDOBUFFER, 0, 0);
         EnablePane(TRUE);
+        ShapesPlace(g_pane_editor, note->shapes);
         EnsureRoomForShapes(note, g_pane_editor); /* shapes below the text need room to be scrolled to */
     }
     g_pane_syncing = FALSE;
@@ -5398,13 +6112,10 @@ static void ShowPaneContextMenu(HWND editor, LPARAM lparam)
         if (RunTableCommand(g_manager, editor, command) && NoteExists(note)) FindEditorChanged(editor);
         return;
     }
-    if (!note->sealed && command == IDM_PASTE && TryPasteExcelTable(editor) == EXCEL_PASTE_INSERTED) {
-        FindEditorChanged(editor);
-        return;
-    }
     if (!note->sealed && (command == IDM_CUT || command == IDM_PASTE)) {
         /* as Ctrl+X and Ctrl+V do: the page handles its own links, and Ctrl+Z can take it back */
         SendMessageW(editor, command == IDM_CUT ? WM_CUT : WM_PASTE, 0, 0);
+        if (command == IDM_PASTE) FindEditorChanged(editor);
         SetFocus(editor);
         return;
     }
@@ -6243,6 +6954,12 @@ static void WikiOpen(Note *from, const WCHAR *title)
     FlushPaneToNote();
     Note *target = WikiFindNote(title, from);
     BOOL created = FALSE;
+    /* A link to a shut note does nothing. Its title is hidden, so while any note is shut an unknown name
+     * may be that one: no new note is made for it. */
+    if (target && target->sealed) return;
+    for (const Note *note = g_notes; !target && note; note = note->next) {
+        if (note->sealed && !note->trashed_day) return;
+    }
     if (!target) {
         target = CreateNote(NULL);
         if (!target) return;
@@ -6871,9 +7588,24 @@ static void SyncPaneForLinks(void)
     FlushPaneToNote();
 }
 
-/* Shift+Insert and Ctrl+Insert go the same way as Ctrl+V and Ctrl+C. */
+/* Shift+Insert and Ctrl+Insert go the same way as Ctrl+V and Ctrl+C, and Shift+Delete with text selected the
+ * same way as Ctrl+X. The editor would also copy and cut by itself on Ctrl+C and Ctrl+X when they reach it,
+ * Shift held or not, past the care taken for locked notes. */
 static BOOL InsertKeyClipboard(HWND editor, UINT message, WPARAM key)
 {
+    /* not with Alt: AltGr+C and AltGr+X are letters on some keyboards */
+    if (message == WM_KEYDOWN && (key == 'C' || key == 'X') && GetKeyState(VK_CONTROL) < 0 &&
+        GetKeyState(VK_MENU) >= 0) {
+        SendMessageW(editor, key == 'C' ? WM_COPY : WM_CUT, 0, 0);
+        return TRUE;
+    }
+    if (message == WM_KEYDOWN && key == VK_DELETE && GetKeyState(VK_SHIFT) < 0 && GetKeyState(VK_CONTROL) >= 0) {
+        CHARRANGE selection;
+        SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+        if (selection.cpMin == selection.cpMax) return FALSE;
+        SendMessageW(editor, WM_CUT, 0, 0);
+        return TRUE;
+    }
     if (message != WM_KEYDOWN || key != VK_INSERT) return FALSE;
     BOOL shift = GetKeyState(VK_SHIFT) < 0, control = GetKeyState(VK_CONTROL) < 0;
     if (shift == control) return FALSE;
@@ -7150,10 +7882,102 @@ static BOOL ClipboardRtfHasTable(void)
     return found;
 }
 
+/* TRUE when the window (a note's, or the manager with its pane) shows a locked note. */
+static BOOL ShowsLockedNote(HWND window)
+{
+    if (window == g_manager) return g_pane_note && NoteExists(g_pane_note) && g_pane_note->locked;
+    for (Note *note = g_notes; note; note = note->next) {
+        if (note->window == window) return note->locked;
+    }
+    return FALSE;
+}
+
+static BYTE *PictureFromRtf(const BYTE *rtf, size_t length, size_t *size, int *width_twips, int *height_twips);
+
+/* With the clipboard open: a picture selected by itself also goes as a picture, for programs that take no
+ * formatted text. */
+static void PutClipboardPicture(const BYTE *rtf, size_t length)
+{
+    size_t size = 0;
+    int width_twips = 0, height_twips = 0;
+    BYTE *bytes = PictureFromRtf(rtf, length, &size, &width_twips, &height_twips);
+    if (!bytes || !size || size > 0x7FFFFFFF) {
+        free(bytes);
+        return;
+    }
+    if (size > 8 && memcmp(bytes, "\x89PNG", 4) == 0) PutClipboardBytes(RegisterClipboardFormatW(L"PNG"), bytes, size);
+    IStream *stream = SHCreateMemStream(bytes, (UINT)size);
+    GpBitmap *image = NULL;
+    HBITMAP bitmap = NULL;
+    if (stream && GdipCreateBitmapFromStream(stream, &image) == 0 && image &&
+        GdipCreateHBITMAPFromBitmap(image, &bitmap, 0xFFFFFFFF) == 0 && bitmap &&
+        !SetClipboardData(CF_BITMAP, bitmap)) {
+        DeleteObject(bitmap);
+    }
+    if (image) GdipDisposeImage((GpImage *)image);
+    if (stream) stream->lpVtbl->Release(stream);
+    SecureZeroMemory(bytes, size);
+    free(bytes);
+}
+
+/* Copy in a locked note. The editor's own copy cannot be used: marking the clipboard after it would be too late,
+ * Windows' clipboard history may have taken the text by then. So it is all written here in one step, the marks
+ * first. FALSE when nothing was copied. */
+static BOOL CopyFromLockedNote(HWND editor, ShapeSet *shapes)
+{
+    CHARRANGE selection;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+    BOOL words = selection.cpMin != selection.cpMax;
+    if (!words && !ShapesPicked(shapes)) return FALSE;
+
+    WCHAR *text = NULL;
+    size_t text_bytes = 0;
+    MemoryStream rtf = { 0 };
+    BOOL ready = TRUE;
+    if (words) {
+        GETTEXTLENGTHEX query = { GTL_NUMCHARS | GTL_PRECISE, 1200 };
+        LONG all = (LONG)SendMessageW(editor, EM_GETTEXTLENGTHEX, (WPARAM)&query, 0);
+        text_bytes = ((size_t)(all > 0 ? all : 0) * 2 + 2) * sizeof(WCHAR); /* a line end becomes two */
+        text = (WCHAR *)calloc(1, text_bytes);
+        EDITSTREAM stream = { 0 };
+        stream.dwCookie = (DWORD_PTR)&rtf;
+        stream.pfnCallback = RtfWriteCallback;
+        if (text) {
+            GETTEXTEX part = { (DWORD)text_bytes, GT_SELECTION | GT_USECRLF, 1200, NULL, NULL };
+            SendMessageW(editor, EM_GETTEXTEX, (WPARAM)&part, (LPARAM)text);
+            SendMessageW(editor, EM_STREAMOUT, SF_RTF | SFF_SELECTION, (LPARAM)&stream);
+        }
+        ready = text && !stream.dwError && !rtf.failed && rtf.length;
+    }
+    BOOL copied = ready && OpenClipboard(editor);
+    if (copied) {
+        EmptyClipboard();
+        NoteLockMarkLockedCopy();
+        if (words) {
+            PutClipboardBytes(CF_UNICODETEXT, text, (wcslen(text) + 1) * sizeof(WCHAR));
+            char *formatted = (char *)calloc(rtf.length + 1, 1);
+            if (formatted) {
+                memcpy(formatted, rtf.data, rtf.length);
+                PutClipboardBytes(RegisterClipboardFormatW(L"Rich Text Format"), formatted, rtf.length + 1);
+                SecureZeroMemory(formatted, rtf.length);
+                free(formatted);
+            }
+            if (selection.cpMax - selection.cpMin == 1) PutClipboardPicture(rtf.data, rtf.length);
+        }
+        CloseClipboard();
+    }
+    if (text) SecureZeroMemory(text, text_bytes);
+    free(text);
+    if (rtf.data) SecureZeroMemory(rtf.data, rtf.length);
+    free(rtf.data);
+    return copied;
+}
+
 /* Copy, cut and paste in a note or the pane, with the links going along. */
 static LRESULT ClipboardWithLinks(Note *note, HWND editor, UINT message, WPARAM wparam, LPARAM lparam,
                                   ShapeSet **shapes, BOOL *changed)
 {
+    if (message == WM_PASTE && note && note->trashed_day) return 0; /* a note in the Trash is only read */
     if (message == WM_PASTE && TryPasteGif(note, editor)) return 0;
     if (message == WM_PASTE && ClipboardRtfHasTable()) TableStepOutside(editor);
     if (editor == g_pane_editor) FlushPaneToNote();
@@ -7174,8 +7998,16 @@ static LRESULT ClipboardWithLinks(Note *note, HWND editor, UINT message, WPARAM 
         RememberCopiedLinks(note, before);
     }
     /* a table copied from a web page becomes a table; anything else, or a failure, pastes as usual */
-    LRESULT done = message == WM_PASTE && TryPasteExcelTable(editor) == EXCEL_PASTE_INSERTED
-                       ? 0 : DefSubclassProc(editor, message, wparam, lparam);
+    LRESULT done = 0;
+    if (message != WM_PASTE && note && note->locked && !note->sealed) {
+        if (!CopyFromLockedNote(editor, shapes ? *shapes : NULL)) return 0;
+        if (message == WM_CUT && before.cpMin != before.cpMax &&
+            !(SendMessageW(editor, EM_GETOPTIONS, 0, 0) & ECO_READONLY)) {
+            SendMessageW(editor, EM_REPLACESEL, TRUE, (LPARAM)L""); /* Undo brings it back */
+        }
+    } else if (message != WM_PASTE || TryPasteExcelTable(editor) != EXCEL_PASTE_INSERTED) {
+        done = DefSubclassProc(editor, message, wparam, lparam);
+    }
     ShapesClipboardHook(editor, shapes, message, wparam, lparam, TRUE, changed);
     if (message == WM_PASTE) {
         if (TakeBackIfTooBig(editor, GetAncestor(editor, GA_ROOT), before.cpMin)) count = 0;
@@ -7510,6 +8342,7 @@ static void LayoutManager(HWND window, int width, int height)
 
     if (!g_notebook_view) {
         int list_width = width - 2 * margin;
+        body_height -= AiUiLayout(margin, top + body_height, 240);
         MoveWindow(g_note_list, margin, top, list_width, body_height, TRUE);
         ListView_SetColumnWidth(g_note_list, 1, 150);
         ListView_SetColumnWidth(g_note_list, 2, 150);
@@ -7532,7 +8365,8 @@ static void LayoutManager(HWND window, int width, int height)
 
     /* The tree, and the Trash on its own row at the bottom edge. */
     const int trash_height = 34;
-    MoveWindow(g_section_list, margin, top, section_width, body_height - trash_height - 4, TRUE);
+    int download_height = AiUiLayout(margin, top + body_height - trash_height - 4, section_width);
+    MoveWindow(g_section_list, margin, top, section_width, body_height - trash_height - 4 - download_height, TRUE);
     if (g_trash_button) {
         MoveWindow(g_trash_button, margin, top + body_height - trash_height, section_width,
                    trash_height, TRUE);
@@ -7671,12 +8505,43 @@ static BOOL PaneTabKey(HWND from, UINT message, WPARAM wparam)
     return TRUE;
 }
 
+/* With the clipboard open. */
+static void PutClipboardBytes(UINT format, const void *data, size_t bytes)
+{
+    HGLOBAL memory = format ? GlobalAlloc(GMEM_MOVEABLE, bytes) : NULL;
+    void *into = memory ? GlobalLock(memory) : NULL;
+    if (into) {
+        memcpy(into, data, bytes);
+        GlobalUnlock(memory);
+        if (SetClipboardData(format, memory)) return;
+    }
+    if (memory) GlobalFree(memory);
+}
+
 static LRESULT CALLBACK PaneTabProc(HWND box, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id,
                                     DWORD_PTR data)
 {
     (void)id;
     (void)data;
     if ((message == WM_KEYDOWN || message == WM_CHAR) && PaneTabKey(box, message, wparam)) return 0;
+    /* a locked note's title is hidden with it, so a copy of it is kept like its text */
+    if ((message == WM_COPY || message == WM_CUT) && box == g_pane_title && g_pane_note &&
+        NoteExists(g_pane_note) && g_pane_note->locked) {
+        DWORD from = 0, to = 0;
+        SendMessageW(box, EM_GETSEL, (WPARAM)&from, (LPARAM)&to);
+        WCHAR title[MAX_NOTE_TITLE_CHARS] = L"";
+        DWORD length = (DWORD)GetWindowTextW(box, title, _countof(title));
+        if (from < to && to <= length && OpenClipboard(box)) {
+            title[to] = L'\0';
+            EmptyClipboard();
+            NoteLockMarkLockedCopy();
+            PutClipboardBytes(CF_UNICODETEXT, title + from, (to - from + 1) * sizeof(WCHAR));
+            CloseClipboard();
+            if (message == WM_CUT) SendMessageW(box, EM_REPLACESEL, TRUE, (LPARAM)L"");
+        }
+        SecureZeroMemory(title, sizeof(title));
+        return 0;
+    }
     return DefSubclassProc(box, message, wparam, lparam);
 }
 
@@ -8073,7 +8938,7 @@ static void RefreshNoteList(void)
             }
         } else {
             swprintf_s(shown_title, _countof(shown_title), L"%s%s",
-                       note->locked ? L"\U0001F512 " : L"", ShownName(note->title));
+                       note->locked ? L"\U0001F512 " : L"", TitleOrLocked(note));
         }
 
         LVITEMW item = { 0 };
@@ -8129,14 +8994,17 @@ static void RefreshNoteList(void)
         ListView_SortItems(g_note_list, CompareNoteRows, 0);
     }
     g_list_refreshing = FALSE;
-    if (searching && g_notebook_view && ListView_GetItemCount(g_note_list) > 0 &&
+    /* A found note being written in may stop matching: it stays on the page all the same. */
+    BOOL writing = searching && g_pane_note && !g_pane_note->trashed_day &&
+                   (GetFocus() == g_pane_editor || GetFocus() == g_pane_title);
+    if (searching && !writing && g_notebook_view && ListView_GetItemCount(g_note_list) > 0 &&
         ListView_GetSelectedCount(g_note_list) == 0) {
         /* Show the first result straight away. */
         ListView_SetItemState(g_note_list, 0, LVIS_SELECTED | LVIS_FOCUSED,
                               LVIS_SELECTED | LVIS_FOCUSED);
     }
     UpdatePaneFromSelection();
-    if (g_notebook_view && g_pane_note && ListView_GetItemCount(g_note_list) == 0) {
+    if (g_notebook_view && !writing && g_pane_note && ListView_GetItemCount(g_note_list) == 0) {
         /* An empty branch or group (or a search with no result): there is no page to show, so the
          * pane must not keep showing the one that was open before. Typing there would change a page
          * that is not in this list. Add page makes the first one. */
@@ -8169,7 +9037,8 @@ static void RefreshNoteList(void)
 static void ShowStatusMessage(const WCHAR *text)
 {
     text = Tr(text);
-    wcscpy_s(g_status_message, _countof(g_status_message), text);
+    /* a translation can be longer than the English: cut it rather than fail */
+    wcsncpy_s(g_status_message, _countof(g_status_message), text, _TRUNCATE);
     g_status_since = GetTickCount();
     if (g_manager) {
         SetDlgItemTextW(g_manager, ID_MANAGER_STATUS, text);
@@ -8786,8 +9655,10 @@ static void ChooseEditorColor(Note *note, BOOL for_highlight, BOOL for_note)
                    ? RGB(255, 242, 153) : current.crBackColor)
             : ((current.dwEffects & CFE_AUTOCOLOR)
                    ? RGB(35, 35, 35) : current.crTextColor);
+    /* While the page stands in for the note's editor, the main window is the one to hold still. */
+    HWND owner = note->editor == g_pane_editor ? g_manager : note->window;
     ColorPicker picker = { 0 };
-    picker.owner = note->window;
+    picker.owner = owner;
     picker.note = note;
     picker.for_highlight = for_highlight;
     picker.for_note = for_note;
@@ -8797,7 +9668,7 @@ static void ChooseEditorColor(Note *note, BOOL for_highlight, BOOL for_note)
     RECT bounds = { 0, 0, 430, 280 };
     AdjustWindowRectEx(&bounds, style, FALSE, ex_style);
     RECT owner_bounds;
-    GetWindowRect(note->window, &owner_bounds);
+    GetWindowRect(owner, &owner_bounds);
     int width = bounds.right - bounds.left;
     int height = bounds.bottom - bounds.top;
     int x = owner_bounds.left + (owner_bounds.right - owner_bounds.left - width) / 2;
@@ -8806,7 +9677,7 @@ static void ChooseEditorColor(Note *note, BOOL for_highlight, BOOL for_note)
         ex_style, COLOR_PICKER_CLASS,
         for_note ? L"Note colour"
                  : for_highlight ? L"Highlight colour" : L"Text colour",
-        style, x, y, width, height, note->window, NULL, g_instance, &picker);
+        style, x, y, width, height, owner, NULL, g_instance, &picker);
     if (!picker.window) {
         MessageBoxW(note->window, L"Noted could not open the colour picker.",
                     APP_TITLE, MB_OK | MB_ICONERROR);
@@ -8815,7 +9686,7 @@ static void ChooseEditorColor(Note *note, BOOL for_highlight, BOOL for_note)
     SetWindowLongPtrW(picker.window, GWLP_USERDATA, (LONG_PTR)&picker);
 
     HWND previous_focus = GetFocus();
-    EnableWindow(note->window, FALSE);
+    EnableWindow(owner, FALSE);
     ShowWindow(picker.window, SW_SHOW);
     SetForegroundWindow(picker.window);
     SetFocus(GetDlgItem(picker.window, IDOK));
@@ -8836,8 +9707,8 @@ static void ChooseEditorColor(Note *note, BOOL for_highlight, BOOL for_note)
     } else if (message_result == 0) {
         PostQuitMessage((int)message.wParam);
     }
-    EnableWindow(note->window, TRUE);
-    SetForegroundWindow(note->window);
+    EnableWindow(owner, TRUE);
+    SetForegroundWindow(owner);
     if (previous_focus && IsWindow(previous_focus)) {
         SetFocus(previous_focus);
     } else {
@@ -8871,7 +9742,7 @@ static void ChooseFontFace(Note *note)
 
     CHOOSEFONTW chooser = { 0 };
     chooser.lStructSize = sizeof(chooser);
-    chooser.hwndOwner = note->window;
+    chooser.hwndOwner = note->editor == g_pane_editor ? g_manager : note->window;
     chooser.lpLogFont = &font;
     chooser.iPointSize = height / 2;
     chooser.Flags = CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT;
@@ -9862,13 +10733,14 @@ static BOOL AppendTableCommands(HMENU menu, HWND editor)
 }
 
 /* The table put on the clipboard as Excel likes it: tab-separated text and an HTML table. */
-static BOOL CopyTableData(HWND owner, const TableData *table)
+static BOOL CopyTableData(HWND owner, const TableData *table, BOOL locked)
 {
     WCHAR *tsv = TableToTsv(table);
     char *html = TableToClipboardHtml(table);
     BOOL ok = FALSE;
     if (tsv && OpenClipboard(owner)) {
         EmptyClipboard();
+        if (locked) NoteLockMarkLockedCopy();
         size_t bytes = (wcslen(tsv) + 1) * sizeof(WCHAR);
         HGLOBAL text = GlobalAlloc(GMEM_MOVEABLE, bytes);
         if (text) {
@@ -10088,7 +10960,7 @@ static BOOL RunTableCommand(HWND window, HWND editor, UINT command)
             return FALSE;
         }
         if (command == IDM_TABLE_COPY) {
-            if (CopyTableData(window, &table)) ShowStatusMessage(L"\U0001F4CB Table copied: paste it into Excel.");
+            if (CopyTableData(window, &table, ShowsLockedNote(window))) ShowStatusMessage(L"\U0001F4CB Table copied: paste it into Excel.");
         } else {
             WCHAR path[MAX_PATH * 2] = L"Table";
             BOOL csv = command == IDM_TABLE_SAVE_CSV;
@@ -10829,36 +11701,149 @@ static NoteLink *FindNoteLinkAtPosition(Note *note, LONG position)
  * restored backup), so clicking it must never run a program by itself. */
 static BOOL LinkPointsToProgram(const WCHAR *target)
 {
-    static const WCHAR *risky[] = {
-        L".exe", L".com", L".bat", L".cmd", L".scr", L".pif", L".lnk", L".msi", L".msp",
-        L".mst", L".js", L".jse", L".vbs", L".vbe", L".wsf", L".wsh", L".ps1", L".psm1",
-        L".psd1", L".hta", L".cpl", L".jar", L".reg", L".dll", L".chm", L".url", L".inf",
-        L".scf", L".gadget", L".application", L".appref-ms", L".library-ms", L".search-ms",
-        L".settingcontent-ms", L".msc", L".xll", L".wll", L".docm", L".xlsm", L".pptm",
-        L".iso", L".img", L".vhd", L".vhdx", L".appx", L".msix", L".py", L".pyw", L".sh",
-        L".ade", L".adp", L".mde", L".mdb", L".diagcab", L".diagcfg", L".diagpkg", L".grp"
-    };
     WCHAR name[MAX_PATH * 4 + 8];
+    BOOL url = _wcsnicmp(target, L"file:", 5) == 0;
     wcsncpy_s(name, _countof(name), target, _TRUNCATE);
-    WCHAR *end = name + wcslen(name);
-    /* Windows ignores trailing dots and spaces, and a query or fragment. */
-    for (WCHAR *c = name; *c; ++c) {
-        if (*c == L'?' || *c == L'#') { end = c; break; }
+    if (url) UrlUnescapeW(name, NULL, NULL, URL_UNESCAPE_INPLACE); /* "%65xe" is "exe" */
+    if (LinkEndsAsProgram(name)) return TRUE;
+    if (!url) return FALSE; /* in a path, '#' is part of the name */
+    /* an address may also carry a query or a fragment behind the name */
+    wcsncpy_s(name, _countof(name), target, _TRUNCATE);
+    name[wcscspn(name, L"?#")] = L'\0';
+    UrlUnescapeW(name, NULL, NULL, URL_UNESCAPE_INPLACE);
+    return LinkEndsAsProgram(name);
+}
+
+/* Files that came attached to imported pages are kept in "attachments", beside notes.dat. A note links to one
+ * as noted-attachment:<name>, so the link still works when the folder is moved to another computer. */
+#define ATTACHMENT_LINK L"noted-attachment:"
+
+static BOOL AttachmentsFolder(WCHAR *path, size_t capacity)
+{
+    if (!g_data_path[0] && !GetDataPath()) return FALSE;
+    wcscpy_s(path, capacity, g_data_path);
+    WCHAR *slash = wcsrchr(path, L'\\');
+    if (!slash) return FALSE;
+    slash[1] = L'\0';
+    wcscat_s(path, capacity, L"attachments");
+    return TRUE;
+}
+
+/* A kept file never changes, so the backups share one folder of them: only what is missing is copied. */
+/* Copies what is missing and what has been edited since; returns how many could not be copied. */
+/* `skip_sealed` leaves out a file that has an encrypted twin beside it: it is a locked note's. */
+static int CopyNewFiles(const WCHAR *from, const WCHAR *to, BOOL skip_sealed)
+{
+    int failed = 0;
+    WCHAR mask[MAX_PATH * 2], source[MAX_PATH * 2], target[MAX_PATH * 2];
+    WIN32_FIND_DATAW found;
+    swprintf_s(mask, _countof(mask), L"%s\\*", from);
+    HANDLE find = FindFirstFileW(mask, &found);
+    if (find == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? 0 : 1;
     }
-    *end = L'\0';
-    while (end > name && (end[-1] == L'.' || end[-1] == L' ')) *--end = L'\0';
-    WCHAR *slash = name;
-    for (WCHAR *c = name; *c; ++c) {
-        if (*c == L'/' || *c == L'\\') slash = c;
+    CreateDirectoryW(to, NULL);
+    do {
+        if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        swprintf_s(source, _countof(source), L"%s\\%s", from, found.cFileName);
+        swprintf_s(target, _countof(target), L"%s\\%s", to, found.cFileName);
+        WCHAR twin[MAX_PATH * 2];
+        swprintf_s(twin, _countof(twin), L"%s\\*~%s.locked", from, found.cFileName);
+        WIN32_FIND_DATAW locked;
+        HANDLE sealed = skip_sealed ? FindFirstFileW(twin, &locked) : INVALID_HANDLE_VALUE;
+        if (sealed != INVALID_HANDLE_VALUE) {
+            FindClose(sealed);
+            continue;
+        }
+        WIN32_FILE_ATTRIBUTE_DATA kept;
+        if (GetFileAttributesExW(target, GetFileExInfoStandard, &kept) &&
+            CompareFileTime(&found.ftLastWriteTime, &kept.ftLastWriteTime) <= 0) {
+            continue;
+        }
+        /* aside first: a copy cut short must not pass for the whole file */
+        WCHAR part[MAX_PATH * 2];
+        swprintf_s(part, _countof(part), L"%s.part", target);
+        if (!CopyFileW(source, part, FALSE) || !MoveFileExW(part, target, MOVEFILE_REPLACE_EXISTING)) {
+            DeleteFileW(part);
+            ++failed;
+        }
+    } while (FindNextFileW(find, &found));
+    FindClose(find);
+    return failed;
+}
+
+/* The attached files that lie beside a copy of the notes (a backup folder, a USB stick) come back with it. */
+static int BringAttachments(const WCHAR *copy)
+{
+    WCHAR beside[MAX_PATH * 2], folder[MAX_PATH];
+    wcscpy_s(beside, _countof(beside), copy);
+    WCHAR *slash = wcsrchr(beside, L'\\');
+    if (!slash || !AttachmentsFolder(folder, _countof(folder))) return 1;
+    slash[1] = L'\0';
+    wcscat_s(beside, _countof(beside), L"attachments");
+    /* in a copy, a readable file beside an encrypted one is there because an unlocked note uses it */
+    return CopyNewFiles(beside, folder, FALSE);
+}
+
+/* CopyNewFiles leaves out a file with an encrypted twin; one that a note without a lock also uses is
+ * copied here. It reads the notes, so it runs on the main thread. */
+static int CopySharedFiles(const WCHAR *from, const WCHAR *to)
+{
+    int failed = 0;
+    for (Note *note = g_notes; note; note = note->next) {
+        if (note->locked) continue;
+        for (const NoteLink *link = note->links; link; link = link->next) {
+            const WCHAR *name = LinkedFile(link);
+            if (!name) continue;
+            WCHAR source[MAX_PATH * 2], target[MAX_PATH * 2], twin[MAX_PATH * 2];
+            swprintf_s(source, _countof(source), L"%s\\%s", from, name);
+            swprintf_s(twin, _countof(twin), L"%s\\*~%s.locked", from, name);
+            WIN32_FIND_DATAW locked;
+            HANDLE sealed = FindFirstFileW(twin, &locked);
+            if (sealed == INVALID_HANDLE_VALUE) continue;
+            FindClose(sealed);
+            WIN32_FILE_ATTRIBUTE_DATA have, kept;
+            if (!GetFileAttributesExW(source, GetFileExInfoStandard, &have)) continue;
+            swprintf_s(target, _countof(target), L"%s\\%s", to, name);
+            if (GetFileAttributesExW(target, GetFileExInfoStandard, &kept) &&
+                CompareFileTime(&have.ftLastWriteTime, &kept.ftLastWriteTime) <= 0) {
+                continue;
+            }
+            CreateDirectoryW(to, NULL);
+            if (!NotesCopyFile(source, target)) ++failed;
+        }
     }
-    WCHAR *colon = wcschr(slash, L':');
-    if (colon && colon != name + 1) *colon = L'\0'; /* an alternate data stream */
-    WCHAR *dot = wcsrchr(slash, L'.');
-    if (!dot) return FALSE;
-    for (size_t i = 0; i < _countof(risky); ++i) {
-        if (_wcsicmp(dot, risky[i]) == 0) return TRUE;
+    return failed;
+}
+
+/* Opens the kept copy; a program or script is only shown in its folder, never run. */
+static void OpenAttachment(Note *note, HWND owner, const WCHAR *name)
+{
+    WCHAR folder[MAX_PATH], path[MAX_PATH * 2], command[MAX_PATH * 2 + 16];
+    if (!name[0] || wcspbrk(name, L"\\/:*?\"<>|") || wcscmp(name, L"..") == 0 || wcscmp(name, L".") == 0 ||
+        wcslen(name) >= MAX_PATH || !AttachmentsFolder(folder, _countof(folder))) return;
+    swprintf_s(path, _countof(path), L"%s\\%s", folder, name);
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) RestoreSealedFiles(note);
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+        MessageBoxW(owner, L"That attached file is not in Noted's attachments folder any more.",
+                    APP_TITLE, MB_OK | MB_ICONWARNING);
+        return;
     }
-    return FALSE;
+    BOOL program = LinkPointsToProgram(path);
+    /* anything that is not a plain document, picture, sound or film is asked about first */
+    if (!program && !LinkOpensAsData(name)) {
+        WCHAR question[MAX_PATH + 200];
+        swprintf_s(question, _countof(question), L"%s\n\n%s\n\n%s", Tr(L"Open this attached file?"), name,
+                   Tr(L"Only open it if you know where it comes from."));
+        if (MessageBoxW(owner, question, APP_TITLE, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+    }
+    if (program) {
+        swprintf_s(command, _countof(command), L"/select,\"%s\"", path);
+        ShellExecuteW(owner, L"open", L"explorer.exe", command, NULL, SW_SHOWNORMAL);
+    } else if ((INT_PTR)ShellExecuteW(owner, L"open", path, NULL, NULL, SW_SHOWNORMAL) <= 32) {
+        MessageBoxW(owner, L"Windows could not open this file.", APP_TITLE, MB_OK | MB_ICONERROR);
+    }
 }
 
 static void OpenLinkAtRange(Note *note, CHARRANGE range)
@@ -10899,6 +11884,11 @@ static void OpenLinkAtRange(Note *note, CHARRANGE range)
             free(target);
             target = complete;
         }
+    }
+    if (_wcsnicmp(target, ATTACHMENT_LINK, wcslen(ATTACHMENT_LINK)) == 0) {
+        OpenAttachment(note, note->window, target + wcslen(ATTACHMENT_LINK));
+        free(target);
+        return;
     }
     BOOL web = _wcsnicmp(target, L"https://", 8) == 0 || _wcsnicmp(target, L"http://", 7) == 0;
     BOOL mail = _wcsnicmp(target, L"mailto:", 7) == 0;
@@ -11367,20 +12357,37 @@ static void HistoryRewrite(const Note *note, const HistoryVersion *versions,
 static void HistoryDeleteFor(const Note *note)
 {
     WCHAR path[MAX_PATH];
-    if (HistoryPath(note, path, _countof(path))) DeleteFileW(path);
+    if (HistoryPath(note, path, _countof(path))) EraseFile(path);
+}
+
+/* A locked note's earlier versions go, also those filed under the time it had before being renumbered. */
+static void HistoryDeleteLocked(Note *note)
+{
+    FILETIME kept = note->created;
+    ULARGE_INTEGER time;
+    time.LowPart = kept.dwLowDateTime;
+    time.HighPart = kept.dwHighDateTime;
+    for (int back = 0; back <= RENUMBER_REACH; ++back) {
+        ULARGE_INTEGER older;
+        older.QuadPart = time.QuadPart - (ULONGLONG)back;
+        note->created.dwLowDateTime = older.LowPart;
+        note->created.dwHighDateTime = older.HighPart;
+        HistoryDeleteFor(note);
+    }
+    note->created = kept;
 }
 
 /* Append one version stamped `stamp`, then trim old ones if needed. */
-static void HistoryAppend(Note *note, const BYTE *rtf, size_t length,
+static BOOL HistoryAppend(Note *note, const BYTE *rtf, size_t length,
                           FILETIME stamp)
 {
-    if (!note || !rtf || length == 0 || length > HISTORY_MAX_BYTES) return;
+    if (!note || !rtf || length == 0 || length > HISTORY_MAX_BYTES) return FALSE;
     WCHAR path[MAX_PATH];
-    if (!HistoryPath(note, path, _countof(path))) return;
+    if (!HistoryPath(note, path, _countof(path))) return FALSE;
     NotesRepairHistory(path, HISTORY_MAGIC, HISTORY_MAX_BYTES);
     BOOL fresh = GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES;
     FILE *file = _wfopen(path, L"ab");
-    if (!file) return;
+    if (!file) return FALSE;
     BOOL ok = TRUE;
     if (fresh) {
         DWORD magic = HISTORY_MAGIC;
@@ -11389,6 +12396,8 @@ static void HistoryAppend(Note *note, const BYTE *rtf, size_t length,
     BYTE *joined = NULL;
     if (ok && !note->locked) {
         char *shape_text = ShapesSerialize(note->shapes);
+        /* a version saved without its drawings would take them away when restored */
+        if (!shape_text) ok = FALSE;
         size_t shape_length = shape_text ? strlen(shape_text) : 0;
         const size_t mark = sizeof(HISTORY_SHAPES_MARK) - 1;
         if (length + mark + shape_length <= HISTORY_MAX_BYTES) {
@@ -11408,8 +12417,8 @@ static void HistoryAppend(Note *note, const BYTE *rtf, size_t length,
          fwrite(rtf, 1, length, file) == length;
     free(joined);
     long size = ftell(file);
-    fclose(file);
-    if (!ok) return;
+    ok = fclose(file) == 0 && ok;
+    if (!ok) return FALSE;
     if (size > (long)HISTORY_FILE_BUDGET) {
         HistoryVersion *versions = NULL;
         int count = HistoryLoad(note, &versions);
@@ -11449,6 +12458,7 @@ static void HistoryAppend(Note *note, const BYTE *rtf, size_t length,
             HistoryFree(versions, loaded);
         }
     }
+    return TRUE;
 }
 
 /* Called while saving: keep a version when the note changed and enough time
@@ -11548,10 +12558,14 @@ static void HistoryRestoreSelected(HistoryDialog *dialog)
     GetSystemTimeAsFileTime(&now);
     /* Keep how the note is now, so this restore can be undone. */
     MemoryStream current = { 0 };
-    if (GetEditorRtf(note->editor, &current)) {
-        HistoryAppend(note, current.data, current.length, now);
-    }
+    BOOL kept = GetEditorRtf(note->editor, &current) && HistoryAppend(note, current.data, current.length, now);
     free(current.data);
+    if (!kept && MessageBoxW(dialog->window,
+                             L"Noted could not keep a copy of the note as it is now. Go back to the older "
+                             L"version anyway? What the note says now will be lost.",
+                             APP_TITLE, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+        return;
+    }
     const char *version_shapes = NULL;
     size_t text_length = HistoryTextLength(dialog->versions[index].data, dialog->versions[index].length,
                                            &version_shapes);
@@ -11736,19 +12750,33 @@ static void ShowTrashStatus(const WCHAR *prefix, int count, const WCHAR *suffix)
     ShowStatusMessage(message);
 }
 
+static BOOL MayDeleteLocked(void);
 static void TrashNotes(Note **notes, int count)
 {
     int moved = 0;
     FlushPaneToNote();
+    /* A locked note is not kept in the Trash: deleting it removes every copy. */
+    static Note *locked[MAX_NOTES];
+    int locked_count = 0;
+    for (int i = 0; i < count && locked_count < MAX_NOTES; ++i) {
+        if (NoteExists(notes[i]) && notes[i]->locked && !notes[i]->trashed_day) locked[locked_count++] = notes[i];
+    }
     for (int i = 0; i < count; ++i) {
         Note *note = notes[i];
-        if (!NoteExists(note) || note->trashed_day) continue;
+        if (!NoteExists(note) || note->trashed_day || note->locked) continue;
         if (note->taskbar_mode && IsIconic(note->window)) ShowWindow(note->window, SW_RESTORE);
         note->trashed_day = TodayDays();
         note->hidden = TRUE;
         ShowWindow(note->window, SW_HIDE);
         MarkNoteModified(note);
         ++moved;
+    }
+    if (locked_count && MessageBoxW(g_manager, L"Locked notes are not kept in the Trash. Delete them for good, from "
+                                               L"every backup too? This cannot be undone.",
+                                    APP_TITLE, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES &&
+        MayDeleteLocked()) {
+        DestroyNotesForGood(locked, locked_count);
+        PlaySoundEvent(SND_EMPTY_TRASH);
     }
     if (!moved) return;
     PlaySoundEvent(SND_TRASH);
@@ -11792,27 +12820,98 @@ static void RestoreNotes(Note **notes, int count)
 }
 
 /* Really remove notes, with their version history. No questions asked. */
+static void PurgeLockedRemains(const FILETIME *created, int count);
+static void ReportUncleaned(HWND owner);
+
+/* The files the locked notes being deleted link to (their encrypted ones are found by their names). */
+typedef struct {
+    WCHAR (*names)[MAX_PATH];
+    int count, capacity;
+} DoomedFiles;
+
+static void CollectLockedFiles(DoomedFiles *doomed, const Note *note)
+{
+    for (const NoteLink *link = note->links; link; link = link->next) {
+        const WCHAR *name = LinkedFile(link);
+        if (!name) continue;
+        if (doomed->count == doomed->capacity) {
+            int more = doomed->capacity * 2 + 16;
+            void *bigger = realloc(doomed->names, (size_t)more * sizeof(doomed->names[0]));
+            if (!bigger) return;
+            doomed->names = (WCHAR (*)[MAX_PATH])bigger;
+            doomed->capacity = more;
+        }
+        wcscpy_s(doomed->names[doomed->count++], MAX_PATH, name);
+    }
+}
+
+/* Once those notes are gone: what no remaining note needs is erased. */
+static void QueueLockedFiles(DoomedFiles *doomed)
+{
+    WCHAR folder[MAX_PATH], kept[MAX_PATH], path[MAX_PATH * 2];
+    if (AttachmentsFolder(folder, _countof(folder))) {
+        BOOL backups = BackupAttachments(kept, _countof(kept));
+        for (int i = 0; i < doomed->count; ++i) {
+            if (FileStillNeeded(NULL, doomed->names[i])) continue;
+            swprintf_s(path, _countof(path), L"%s\\%s", folder, doomed->names[i]);
+            QueueErase(path);
+            if (backups) {
+                swprintf_s(path, _countof(path), L"%s\\%s", kept, doomed->names[i]);
+                QueueErase(path);
+            }
+        }
+    }
+    free(doomed->names);
+}
+
 static void DestroyNotesForGood(Note **notes, int count)
 {
     FlushPaneToNote();
+    static FILETIME locked[MAX_NOTES];
+    int locked_count = 0;
+    DoomedFiles doomed = { 0 };
     for (int i = 0; i < count; ++i) {
         if (!NoteExists(notes[i])) continue;
-        HistoryDeleteFor(notes[i]);
+        if (notes[i]->locked) {
+            HistoryDeleteLocked(notes[i]);
+            CollectLockedFiles(&doomed, notes[i]);
+            if (locked_count < MAX_NOTES) locked[locked_count++] = notes[i]->created;
+        } else {
+            HistoryDeleteFor(notes[i]);
+            QueueAttachments(notes[i]);
+        }
         DestroyWindow(notes[i]->window);
     }
+    QueueLockedFiles(&doomed);
+    /* what the AI read from pictures is a copy of their words: it goes with any note deleted for good */
+    AiUiForgetPictures();
+    if (!locked_count) return;
+    /* the notes file first, then every other copy; without it the notes are still there next time */
+    if (!SaveAllNotes(g_manager, TRUE)) return;
+    PurgeLockedRemains(locked, locked_count);
+    ReportUncleaned(g_manager);
 }
 
 static void DeleteForever(Note **notes, int count, HWND owner)
 {
     if (count <= 0) return;
-    WCHAR text[160];
+    BOOL any_locked = FALSE;
+    for (int i = 0; i < count; ++i) {
+        if (NoteExists(notes[i]) && notes[i]->locked) any_locked = TRUE;
+    }
+    WCHAR text[320];
     swprintf_s(text, _countof(text),
                L"Delete %d note%s for good?\n\nThis cannot be undone.", count,
                count == 1 ? L"" : L"s");
+    if (any_locked) {
+        wcscat_s(text, _countof(text), L"\n\n");
+        wcscat_s(text, _countof(text), Tr(L"Locked notes are also removed from every backup."));
+    }
     if (MessageBoxW(owner, text, APP_TITLE,
                     MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
         return;
     }
+    if (any_locked && !MayDeleteLocked()) return;
     DestroyNotesForGood(notes, count);
     PlaySoundEvent(SND_EMPTY_TRASH);
 }
@@ -12215,7 +13314,9 @@ static void ShowNoteListContextMenu(Note *note, POINT point)
         }
         break;
     case ID_MANAGER_COPY_LINK:
-        if (note && OpenClipboard(g_manager)) {
+        if (note && note->sealed && !note->title[0]) {
+            ShowStatusMessage(L"Unlock this note to copy a link to it.");
+        } else if (note && OpenClipboard(g_manager)) {
             /* A link to the page, as it is written inside notes: [[Title]]. */
             WCHAR link[MAX_NOTE_TITLE_CHARS + 8];
             swprintf_s(link, _countof(link), L"[[%s]]", note->title);
@@ -12226,6 +13327,7 @@ static void ShowNoteListContextMenu(Note *note, POINT point)
                 memcpy(target, link, bytes);
                 GlobalUnlock(memory);
                 EmptyClipboard();
+                if (note->locked) NoteLockMarkLockedCopy(); /* its title is hidden while it is locked */
                 if (SetClipboardData(CF_UNICODETEXT, memory)) memory = NULL; /* the clipboard owns it now */
                 ShowStatusMessage(L"\U0001F517 Link copied: paste it into a note to link to this page.");
             }
@@ -12621,6 +13723,8 @@ typedef struct {
     int look_count;
     HWND update_page[UPDATE_PAGE_CONTROLS];
     int update_count;
+    HWND ai_page[AI_PAGE_CONTROLS];
+    int ai_count;
     HWND language;
     HWND theme;
     BOOL reopen;  /* the theme changed: the window is made again in the new colours */
@@ -12651,20 +13755,21 @@ static LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wparam, L
         HWND categories = CreateWindowExW(
             WS_EX_CLIENTEDGE, L"LISTBOX", L"",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
-            12, 12, 150, 440, window, (HMENU)(INT_PTR)ID_SET_CATEGORY, g_instance, NULL);
+            12, 12, 166, 440, window, (HMENU)(INT_PTR)ID_SET_CATEGORY, g_instance, NULL);
         SendMessageW(categories, LB_ADDSTRING, 0, (LPARAM)Tr(L"\U0001F3A8  Appearance"));
         SendMessageW(categories, LB_ADDSTRING, 0, (LPARAM)Tr(L"\U0001F50A  Audio"));
         SendMessageW(categories, LB_ADDSTRING, 0, (LPARAM)Tr(L"\U0001F4CC  Pinned notes"));
         SendMessageW(categories, LB_ADDSTRING, 0, (LPARAM)Tr(L"\U0001F5D2  Desktop notes"));
         SendMessageW(categories, LB_ADDSTRING, 0, (LPARAM)Tr(L"\U0001F504  Updates"));
+        SendMessageW(categories, LB_ADDSTRING, 0, (LPARAM)Tr(L"\U0001F4AC  Ask your notes"));
         SendMessageW(categories, LB_SETCURSEL, 0, 0);
         HWND title = CreateWindowExW(0, L"STATIC", L"Audio",
-                                     WS_CHILD | WS_VISIBLE, 182, 14, 400, 26, window,
+                                     WS_CHILD | WS_VISIBLE, 182, 14, 400, 28, window,
                                      NULL, g_instance, NULL);
         HWND hint = CreateWindowExW(
             0, L"STATIC",
             L"Short sounds for a few moments. Each has a main and an alternative version.",
-            WS_CHILD | WS_VISIBLE, 182, 42, 520, 20, window, NULL, g_instance, NULL);
+            WS_CHILD | WS_VISIBLE, 182, 41, 530, 31, window, NULL, g_instance, NULL);
         dialog->master = CreateWindowExW(
             0, L"BUTTON", L"Play sounds", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
             182, 72, 200, 24, window, (HMENU)(INT_PTR)ID_SET_MASTER, g_instance, NULL);
@@ -12761,7 +13866,7 @@ static LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wparam, L
         }
         {
             /* The Desktop notes page. */
-            HWND desk_title = CreateWindowExW(0, L"STATIC", L"Desktop notes", WS_CHILD, 182, 14, 400, 26,
+            HWND desk_title = CreateWindowExW(0, L"STATIC", L"Desktop notes", WS_CHILD, 182, 14, 400, 28,
                                               window, NULL, g_instance, NULL);
             HWND desk_text = CreateWindowExW(
                 0, L"STATIC",
@@ -12792,7 +13897,7 @@ static LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wparam, L
         }
         {
             /* The Appearance page, the first one. */
-            HWND look_title = CreateWindowExW(0, L"STATIC", L"Appearance", WS_CHILD | WS_VISIBLE, 182, 14, 400, 26,
+            HWND look_title = CreateWindowExW(0, L"STATIC", L"Appearance", WS_CHILD | WS_VISIBLE, 182, 14, 400, 28,
                                               window, NULL, g_instance, NULL);
             HWND language_label = CreateWindowExW(0, L"STATIC", L"Language", WS_CHILD | WS_VISIBLE, 182, 76, 210, 20,
                                                   window, NULL, g_instance, NULL);
@@ -12823,6 +13928,7 @@ static LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wparam, L
             }
         }
         dialog->update_count = UpdateUiCreatePage(window, g_instance, g_font_title, g_font_ui, dialog->update_page);
+        dialog->ai_count = AiUiCreatePage(window, dialog->ai_page);
         SettingsEnableRows(dialog);
         DarkDialogControls(window);
         for (int i = 0; i < dialog->audio_count; ++i) ShowWindow(dialog->audio_page[i], SW_HIDE);
@@ -12877,6 +13983,10 @@ static LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wparam, L
             for (int i = 0; i < dialog->desk_count; ++i) {
                 ShowWindow(dialog->desk_page[i], page == 3 ? SW_SHOW : SW_HIDE);
             }
+            for (int i = 0; i < dialog->ai_count; ++i) {
+                ShowWindow(dialog->ai_page[i], page == 5 ? SW_SHOW : SW_HIDE);
+            }
+            if (page == 5) AiUiPageShown();
         } else if (id == ID_SET_LANGUAGE && HIWORD(wparam) == CBN_SELCHANGE) {
             if (SaveAppLanguage(window, (int)SendMessageW(dialog->language, CB_GETCURSEL, 0, 0))) {
                 dialog->restart = TRUE;
@@ -12920,6 +14030,8 @@ static LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wparam, L
             }
         } else if (id == ID_UPDATE_MODE || id == ID_UPDATE_NOW) {
             UpdateUiSettingsCommand(id, HIWORD(wparam));
+        } else if ((id == ID_AI_USE || id == ID_AI_GET || id == ID_AI_REMOVE) && HIWORD(wparam) == BN_CLICKED) {
+            AiUiSettingsCommand(id);
         } else if (id == ID_SET_CLOSE) {
             DestroyWindow(window);
         }
@@ -12930,10 +14042,13 @@ static LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wparam, L
         return 0;
     case WM_DESTROY:
         if (dialog) dialog->done = TRUE;
+        AiUiSettingsClosed();
         return 0;
     }
     return DefWindowProcW(window, message, wparam, lparam);
 }
+
+static int g_settings_page; /* the page Settings opens on */
 
 static void ShowSettingsDialog(HWND owner)
 {
@@ -12964,6 +14079,12 @@ static void ShowSettingsDialog(HWND owner)
                                   x, y, width, height, owner, NULL, g_instance, &dialog);
     if (!window) return;
     if (owner) EnableWindow(owner, FALSE);
+    if (g_settings_page) {
+        HWND categories = GetDlgItem(window, ID_SET_CATEGORY);
+        SendMessageW(categories, LB_SETCURSEL, (WPARAM)g_settings_page, 0);
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(ID_SET_CATEGORY, LBN_SELCHANGE), (LPARAM)categories);
+        g_settings_page = 0;
+    }
     MSG message = { 0 };
     while (!dialog.done && GetMessageW(&message, NULL, 0, 0) > 0) {
         if (!IsDialogMessageW(window, &message)) {
@@ -13096,6 +14217,56 @@ static BOOL GetBackupFolder(WCHAR *path, size_t capacity)
     return TRUE;
 }
 
+/* TRUE when the file may mention `name`: it does, or it cannot be looked through. */
+static BOOL CopyMentions(const WCHAR *path, const WCHAR *name)
+{
+    if (!FileExists(path)) return FALSE;
+    size_t size = 0, bytes = wcslen(name) * sizeof(WCHAR);
+    BYTE *data = ReadWholeFile(path, &size);
+    if (!data) return TRUE;
+    BOOL found = FALSE;
+    for (size_t i = 0; !found && i + bytes <= size; ++i) found = memcmp(data + i, name, bytes) == 0;
+    free(data);
+    return found;
+}
+
+typedef struct {
+    const WCHAR *name;
+    BOOL used;
+} Mention;
+
+static void FindMention(const WCHAR *path, void *data)
+{
+    Mention *mention = (Mention *)data;
+    if (!mention->used) mention->used = CopyMentions(path, mention->name);
+}
+
+/* Backups\attachments keeps a file only while the notes, or some kept copy of them, link to it. The
+ * encrypted files of locked notes are left alone: what mentions them cannot be read. */
+static void SweepBackupAttachments(void)
+{
+    WCHAR kept[MAX_PATH], live[MAX_PATH], pattern[MAX_PATH * 2], path[MAX_PATH * 2];
+    if (!BackupAttachments(kept, _countof(kept)) || !AttachmentsFolder(live, _countof(live))) return;
+    swprintf_s(pattern, _countof(pattern), L"%s\\*", kept);
+    WIN32_FIND_DATAW found;
+    HANDLE find = FindFirstFileW(pattern, &found);
+    if (find == INVALID_HANDLE_VALUE) return;
+    do {
+        if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        size_t length = wcslen(found.cFileName);
+        if (length > 7 && _wcsicmp(found.cFileName + length - 7, L".locked") == 0) continue;
+        swprintf_s(path, _countof(path), L"%s\\%s", live, found.cFileName);
+        if (FileExists(path)) continue;
+        Mention mention = { found.cFileName, FALSE };
+        ForOldCopies(FindMention, &mention);
+        if (!mention.used) FindMention(g_data_path, &mention);
+        if (mention.used) continue;
+        swprintf_s(path, _countof(path), L"%s\\%s", kept, found.cFileName);
+        EraseFile(path);
+    } while (FindNextFileW(find, &found));
+    FindClose(find);
+}
+
 static void PruneBackups(const WCHAR *folder, int keep)
 {
     WCHAR pattern[MAX_PATH];
@@ -13125,19 +14296,52 @@ static void PruneBackups(const WCHAR *folder, int keep)
     for (int i = keep; i < count; ++i) {
         WCHAR path[MAX_PATH];
         swprintf_s(path, _countof(path), L"%s\\%s", folder, names[i]);
-        DeleteFileW(path);
+        EraseFile(path);
         size_t length = wcslen(path);
         if (length > 4) {
             wcscpy_s(path + length - 4, 5, L".shp"); /* its shapes, kept beside it */
-            DeleteFileW(path);
+            EraseFile(path);
             wcscpy_s(path + length - 4, 5, L".ini"); /* and its lock settings */
-            DeleteFileW(path);
+            EraseFile(path);
+            wcscpy_s(path + length - 4, 5, L".brn"); /* and its branches and groups */
+            EraseFile(path);
         }
     }
 }
 
+#define WM_NOTED_BACKUP_DONE (WM_APP + 47)
+static HANDLE g_attach_thread;
+static WCHAR g_backup_missing[200]; /* what the last backup could not copy, "" when complete */
+typedef struct {
+    WCHAR from[MAX_PATH], to[MAX_PATH * 2];
+} AttachJob;
+
+static DWORD WINAPI CopyAttachmentsWorker(LPVOID parameter)
+{
+    AttachJob *job = (AttachJob *)parameter;
+    int failed = CopyNewFiles(job->from, job->to, TRUE);
+    free(job);
+    PostMessageW(g_manager, WM_NOTED_BACKUP_DONE, (WPARAM)failed, 0);
+    return 0;
+}
+
+static void WaitForAttachmentCopy(void)
+{
+    if (!g_attach_thread) return;
+    WaitForSingleObject(g_attach_thread, INFINITE);
+    CloseHandle(g_attach_thread);
+    g_attach_thread = NULL;
+}
+
+static void LackInBackup(const WCHAR *what)
+{
+    if (g_backup_missing[0]) wcscat_s(g_backup_missing, _countof(g_backup_missing), L", ");
+    wcscat_s(g_backup_missing, _countof(g_backup_missing), Tr(what));
+}
+
 static BOOL CreateBackup(void)
 {
+    g_backup_missing[0] = L'\0';
     if (!g_data_path[0] && !GetDataPath()) return FALSE;
     if (GetFileAttributesW(g_data_path) == INVALID_FILE_ATTRIBUTES) return FALSE;
     WCHAR folder[MAX_PATH];
@@ -13156,14 +14360,44 @@ static BOOL CreateBackup(void)
         wcscpy_s(kept, _countof(kept), destination);
         size_t length = wcslen(kept);
         if (length > 4) wcscpy_s(kept + length - 4, 5, L".shp");
-        if (GetFileAttributesW(shapes) != INVALID_FILE_ATTRIBUTES) CopyFileW(shapes, kept, FALSE);
+        if (GetFileAttributesW(shapes) != INVALID_FILE_ATTRIBUTES && !CopyFileW(shapes, kept, FALSE)) LackInBackup(L"drawings");
+        /* and the list of branches and groups (colours, order, the empty ones) */
+        WCHAR folders[MAX_PATH];
+        if (length > 4 && GetFoldersPath(folders, _countof(folders))) {
+            wcscpy_s(kept + length - 4, 5, L".brn");
+            if (GetFileAttributesW(folders) != INVALID_FILE_ATTRIBUTES && !CopyFileW(folders, kept, FALSE)) LackInBackup(L"branches and groups");
+        }
         WCHAR settings[MAX_PATH];
         if (length > 4 && GetSettingsPath(settings, _countof(settings))) {
             wcscpy_s(kept + length - 4, 5, L".ini");
             DeleteFileW(kept);
-            NotesKeepLockSettings(settings, kept);
+            if (!NotesKeepLockSettings(settings, kept) && (NoteLockHasPassword(settings) || NoteLockHasOld(settings))) {
+                LackInBackup(L"password settings");
+            }
+        }
+        WCHAR attached[MAX_PATH], attached_copy[MAX_PATH * 2];
+        if (AttachmentsFolder(attached, _countof(attached))) {
+            swprintf_s(attached_copy, _countof(attached_copy), L"%s\\attachments", folder);
+            WaitForAttachmentCopy();
+            AttachJob *job = (AttachJob *)calloc(1, sizeof(AttachJob));
+            if (job) {
+                wcscpy_s(job->from, _countof(job->from), attached);
+                wcscpy_s(job->to, _countof(job->to), attached_copy);
+                if (CopySharedFiles(job->from, job->to)) LackInBackup(L"attached files");
+                if (GetFileAttributesW(attached) != INVALID_FILE_ATTRIBUTES && g_manager) {
+                    ShowStatusMessage(L"Backing up the attached files...");
+                    g_attach_thread = CreateThread(NULL, 0, CopyAttachmentsWorker, job, 0, NULL);
+                }
+                if (!g_attach_thread) {
+                    if (CopyNewFiles(job->from, job->to, TRUE)) LackInBackup(L"attached files");
+                    free(job);
+                }
+            } else {
+                LackInBackup(L"attached files");
+            }
         }
         PruneBackups(folder, 30);
+        SweepBackupAttachments();
     }
     return ok;
 }
@@ -13189,6 +14423,7 @@ static void MaybeDailyBackup(void)
         return;
     }
     CreateBackup();
+    if (g_backup_missing[0]) ShowStatusMessage(L"Today's backup is not complete. Use Back up now to see why.");
 }
 
 static void RestoreFromBackup(HWND owner)
@@ -13221,13 +14456,22 @@ static void RestoreFromBackup(HWND owner)
         return;
     }
     if (g_dirty && !SaveAllNotes(owner, TRUE)) return;
+    static FILETIME locked[MAX_NOTES];
+    int locked_count = 0;
+    for (Note *note = g_notes; note && locked_count < MAX_NOTES; note = note->next) {
+        if (note->locked) locked[locked_count++] = note->created;
+    }
+    if (locked_count && !NoteLockIsOpen() &&
+        !AskLockPassword(owner, L"Type your Noted password, so that notes locked now stay locked in the backup.")) {
+        return;
+    }
     WCHAR root[MAX_PATH];
     if (!GetNotedFolder(root, _countof(root))) return;
     /* The chosen backup is copied aside first: backing up the current notes may prune the oldest one. */
-    static const WCHAR *kinds[] = { L"dat", L"shp", L"ini" };
-    WCHAR staged[3][MAX_PATH];
-    BOOL have[3] = { FALSE, FALSE, FALSE };
-    for (int i = 0; i < 3; ++i) {
+    static const WCHAR *kinds[] = { L"dat", L"shp", L"ini", L"brn" };
+    WCHAR staged[4][MAX_PATH];
+    BOOL have[4] = { FALSE, FALSE, FALSE, FALSE }, partial = FALSE;
+    for (int i = 0; i < 4; ++i) {
         WCHAR from[MAX_PATH];
         wcscpy_s(from, _countof(from), chosen);
         size_t length = wcslen(from);
@@ -13237,10 +14481,15 @@ static void RestoreFromBackup(HWND owner)
             if (length <= 4) continue;
             swprintf_s(from + length - 4, 5, L".%s", kinds[i]);
         }
-        if (GetFileAttributesW(from) != INVALID_FILE_ATTRIBUTES) have[i] = NotesCopyFile(from, staged[i]);
+        if (GetFileAttributesW(from) != INVALID_FILE_ATTRIBUTES) {
+            have[i] = NotesCopyFile(from, staged[i]);
+            if (!have[i]) partial = TRUE;
+        }
     }
     BOOL ready = have[0] && NotesFileCheck(staged[0], NULL, NULL) == NOTES_OK &&
-                 (GetFileAttributesW(g_data_path) == INVALID_FILE_ATTRIBUTES || CreateBackup()) &&
+                 (!locked_count || ScrubOneBackup(staged[0], locked, locked_count)) &&
+                 (GetFileAttributesW(g_data_path) == INVALID_FILE_ATTRIBUTES ||
+                  (CreateBackup() && !g_backup_missing[0])) &&
                  NotesReplaceFile(staged[0], g_data_path);
     if (!ready) {
         MessageBoxW(owner, L"Noted could not restore that backup. Your notes were not changed.", APP_TITLE,
@@ -13249,10 +14498,18 @@ static void RestoreFromBackup(HWND owner)
         /* the shapes that belong to that backup (older backups have none: then the shapes stay) */
         WCHAR shapes[MAX_PATH], settings[MAX_PATH];
         ShapesFilePath(shapes, _countof(shapes));
-        if (have[1]) NotesReplaceFile(staged[1], shapes);
+        if (have[1] && !NotesReplaceFile(staged[1], shapes)) partial = TRUE;
         if (have[2] && GetSettingsPath(settings, _countof(settings))) NotesBringBackLockSettings(staged[2], settings);
+        WaitForAttachmentCopy();
+        if (BringAttachments(chosen)) partial = TRUE;
+        if (partial) {
+            MessageBoxW(owner, L"The notes are restored, but some drawings, settings or attached files could not "
+                               L"be brought back. The backup still holds them.", APP_TITLE, MB_OK | MB_ICONWARNING);
+        }
     }
-    for (int i = 0; i < 3; ++i) DeleteFileW(staged[i]);
+    for (int i = 0; i < 4; ++i) {
+        if (i != 3) DeleteFileW(staged[i]);
+    }
     if (!ready) return;
     g_loading = TRUE;
     g_active_note = NULL;
@@ -13261,6 +14518,19 @@ static void RestoreFromBackup(HWND owner)
     }
     g_loading = FALSE;
     g_dropped_count = 0;
+    /* The list of branches that belongs to the backup, read afresh with its notes. Older backups have
+     * none: then the list stays as it is. It is put in place only now, when closing the old notes can
+     * no longer write over it. */
+    WCHAR folders[MAX_PATH];
+    if (have[3] && GetFoldersPath(folders, _countof(folders)) && NotesReplaceFile(staged[3], folders)) {
+        g_folder_count = 0;
+        g_folders_loaded = FALSE;
+        g_folders_ready = FALSE;
+        g_section_kind = SECTION_ALL;
+        g_section_tag[0] = L'\0';
+        g_section_note = NULL;
+    }
+    DeleteFileW(staged[3]);
     if (!LoadNotes(owner) || !LoadShapesFile()) {
         g_load_failed = TRUE;
         g_dirty = FALSE;
@@ -13527,7 +14797,8 @@ static BOOL ChooseReminder(Note *note, HWND owner, int preset_kind)
     if (preset_kind >= 0) choice.kind = preset_kind;
     ReminderColors colors;
     FillReminderColors(&colors);
-    int answer = ShowReminderPicker(owner, note->title, &colors, has, &choice);
+    int answer = ShowReminderPicker(owner, note->sealed && !note->title[0] ? Tr(L"Locked note") : note->title,
+                                    &colors, has, &choice);
     if (answer == REMINDER_CLEAR) {
         SetNoteAlarm(note, 0, ALARM_REPEAT_NONE);
         return TRUE;
@@ -13631,7 +14902,7 @@ static void FireAlarm(Note *note)
     swprintf_s(text, _countof(text),
                L"Reminder: %s\n\nYes: snooze 10 minutes\nNo: snooze 1 hour\n"
                L"Cancel: dismiss",
-               ShownName(note->title));
+               TitleOrLocked(note));
     int answer = MessageBoxW(note->window, text, L"Noted reminder",
                              MB_YESNOCANCEL | MB_ICONINFORMATION |
                                  MB_SETFOREGROUND | MB_TOPMOST);
@@ -13811,6 +15082,14 @@ static void ImportNote(HWND owner)
                 free(text);
             }
         }
+        GETTEXTLENGTHEX query = { GTL_NUMCHARS | GTL_PRECISE, 1200 };
+        if (SendMessageW(note->editor, EM_GETTEXTLENGTHEX, (WPARAM)&query, 0) > MAX_TEXT_CHARS) {
+            DestroyWindow(note->window); /* longer than a note can be */
+            RefreshNoteList();
+            MessageBoxW(owner, L"That file is empty or too large to import.", APP_TITLE, MB_OK | MB_ICONERROR);
+            free(data);
+            return;
+        }
         const WCHAR *name = wcsrchr(path, L'\\');
         name = name ? name + 1 : path;
         WCHAR title[MAX_NOTE_TITLE_CHARS];
@@ -13830,6 +15109,130 @@ static void ImportNote(HWND owner)
  * branch, each section (with its section groups) a group in it, each page a note in that group, with its
  * sub-pages indented as in OneNote. OneNote itself is not changed. */
 static void NavigateToNote(Note *target);
+/* where the n-th occurrence of a line's words starts in an editor, -1 = not there */
+static long FindNthText(void *context, const WCHAR *text, int n)
+{
+    HWND editor = (HWND)context;
+    FINDTEXTEXW find = { { 0, -1 }, (LPWSTR)text, { 0, 0 } };
+    for (;;) {
+        LONG at = (LONG)SendMessageW(editor, EM_FINDTEXTEXW, FR_DOWN | FR_MATCHCASE, (LPARAM)&find);
+        if (at < 0) return -1;
+        if (n-- == 0) return at;
+        find.chrg.cpMin = find.chrgText.cpMax > at ? find.chrgText.cpMax : at + 1;
+    }
+}
+
+/* A page's arrows, boxes and handwriting, as shapes on its note. Returns how many were made. */
+static int OneNoteDrawings(OneNoteApp *one, const WCHAR *page_id, Note *note, const char *rtf, int *missed)
+{
+    *missed = 0;
+    WCHAR folder[MAX_PATH], file[MAX_PATH];
+    if (!GetTempPathW(_countof(folder), folder) ||
+        swprintf_s(file, _countof(file), L"%sNoted-onenote-%lu.xps", folder, GetCurrentProcessId()) < 0) {
+        return 0;
+    }
+    DeleteFileW(file);
+    if (!OneNoteExportXps(one, page_id, file)) return 0;
+
+    /* the note's pictures, in order: where each is in the text and how big it is shown */
+    OneNoteInkPicture pictures[128];
+    int count = 0;
+    GETTEXTLENGTHEX query = { GTL_NUMCHARS | GTL_PRECISE, 1200 };
+    LONG length = (LONG)SendMessageW(note->editor, EM_GETTEXTLENGTHEX, (WPARAM)&query, 0);
+    WCHAR *text = length > 0 ? (WCHAR *)calloc((size_t)length + 2, sizeof(WCHAR)) : NULL;
+    if (text) {
+        GETTEXTEX raw = { (DWORD)((length + 1) * sizeof(WCHAR)), GT_RAWTEXT, 1200, NULL, NULL };
+        SendMessageW(note->editor, EM_GETTEXTEX, (WPARAM)&raw, (LPARAM)text);
+        const char *picture = rtf;
+        for (LONG cp = 0; cp < length && count < 128; ++cp) {
+            if (text[cp] != 0xFFFC) continue;
+            picture = picture ? strstr(picture, "\\pict") : NULL;
+            const char *w = picture ? strstr(picture, "\\picwgoal") : NULL;
+            const char *h = picture ? strstr(picture, "\\pichgoal") : NULL;
+            pictures[count].cp = cp;
+            pictures[count].width = w ? atoi(w + 9) : 0;
+            pictures[count].height = h ? atoi(h + 9) : 0;
+            ++count;
+            if (picture) picture += 5;
+        }
+        free(text);
+    }
+
+    int shapes = 0;
+    char *lines = OneNoteInkShapes(file, pictures, count, FindNthText, note->editor, &shapes, missed);
+    DeleteFileW(file);
+    for (char *line = lines; line && *line;) {
+        char *end = strchr(line, '\n');
+        if (end) *end = '\0';
+        ShapesParse(&note->shapes, line);
+        line = end ? end + 1 : NULL;
+    }
+    free(lines);
+    if (shapes && !*missed) { /* the line saying the drawings stayed behind is no longer true */
+        const WCHAR *said = Tr(L"(This page had handwriting or drawings from OneNote: they stay in OneNote.)");
+        long at = FindNthText(note->editor, said, 0);
+        if (at >= 0) {
+            CHARRANGE range = { at, at + (LONG)wcslen(said) + 1 };
+            g_loading = TRUE;
+            SendMessageW(note->editor, EM_EXSETSEL, 0, (LPARAM)&range);
+            SendMessageW(note->editor, EM_REPLACESEL, FALSE, (LPARAM)L"");
+            g_loading = FALSE;
+        }
+    }
+    return shapes;
+}
+
+static int g_attachments_kept;
+
+static BOOL SameContent(const WCHAR *a, const WCHAR *b)
+{
+    FILE *x = _wfopen(a, L"rb"), *y = _wfopen(b, L"rb");
+    BOOL same = x && y;
+    while (same) {
+        char one[4096], two[4096];
+        size_t n = fread(one, 1, sizeof(one), x), k = fread(two, 1, sizeof(two), y);
+        same = n == k && memcmp(one, two, n) == 0;
+        if (n < sizeof(one)) break;
+    }
+    if (x) fclose(x);
+    if (y) fclose(y);
+    return same;
+}
+
+/* OneNoteKeepFile: a copy under the page's name for it; "name (2)" when another file has that name. */
+static BOOL KeepAttachment(const WCHAR *source, const WCHAR *name, WCHAR *kept, size_t capacity)
+{
+    WCHAR folder[MAX_PATH], clean[120];
+    if (GetFileAttributesW(source) == INVALID_FILE_ATTRIBUTES || !AttachmentsFolder(folder, _countof(folder))) {
+        return FALSE;
+    }
+    CreateDirectoryW(folder, NULL);
+    const WCHAR *last = name;
+    for (const WCHAR *p = name; *p; ++p) {
+        if (*p == L'\\' || *p == L'/') last = p + 1;
+    }
+    wcsncpy_s(clean, _countof(clean), last, _TRUNCATE);
+    for (WCHAR *p = clean; *p; ++p) {
+        if (*p < 32 || wcschr(L":*?\"<>|{}", *p)) *p = L'_';
+    }
+    for (size_t n = wcslen(clean); n && (clean[n - 1] == L' ' || clean[n - 1] == L'.'); --n) clean[n - 1] = L'\0';
+    if (!clean[0]) wcscpy_s(clean, _countof(clean), L"file");
+    WCHAR *dot = wcsrchr(clean, L'.');
+    int stem = dot && dot != clean ? (int)(dot - clean) : (int)wcslen(clean);
+    for (int n = 1; n < 100; ++n) {
+        WCHAR path[MAX_PATH * 2];
+        if (n == 1) wcscpy_s(kept, capacity, clean);
+        else swprintf_s(kept, capacity, L"%.*s (%d)%s", stem, clean, n, clean + stem);
+        swprintf_s(path, _countof(path), L"%s\\%s", folder, kept);
+        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES ? CopyFileW(source, path, TRUE)
+                                                              : SameContent(source, path)) {
+            ++g_attachments_kept;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 static void ImportFromOneNote(HWND owner)
 {
     HCURSOR old_cursor = SetCursor(LoadCursorW(NULL, IDC_WAIT));
@@ -13893,11 +15296,11 @@ static void ImportFromOneNote(HWND owner)
     int existing = 0;
     for (Note *note = g_notes; note; note = note->next) ++existing;
     int room = MAX_NOTES - existing;
-    WCHAR question[600];
+    WCHAR question[1024];
     swprintf_s(question, _countof(question),
                L"Bring %d page%s from OneNote into Noted?\n\nEach notebook becomes a branch and each section a group "
-               L"in it; sub-pages stay under their page. Text, headings, lists, to-dos, tables, links and pictures "
-               L"come along; handwriting and attached files stay in OneNote. OneNote itself is not changed.%s",
+               L"in it; sub-pages stay under their page. Text, headings, lists, to-dos, tables, links, pictures, "
+               L"drawings and attached files come along. OneNote itself is not changed.%s",
                wanted, wanted == 1 ? L"" : L"s",
                wanted > room ? Tr(L"\n\nNoted holds up to 500 notes: only the first pages that fit will come in.") : L"");
     if (room <= 0) {
@@ -13924,7 +15327,10 @@ static void ImportFromOneNote(HWND owner)
             swprintf_s(branches[i], MAX_FOLDER_CHARS, n == 1 ? L"%.100s (OneNote)" : L"%.100s (OneNote %d)", name, n);
         }
     }
-    int done = 0, failed = 0, ink = 0, files = 0;
+    int done = 0, failed = 0, ink = 0, files = 0, drawn = 0;
+    int protected_sections = list.locked_sections;
+    g_attachments_kept = 0;
+    OneNoteSetFileKeeper(KeepAttachment);
     Note *first_note = NULL;
     old_cursor = SetCursor(LoadCursorW(NULL, IDC_WAIT));
     for (int k = 0; k < list.count && done < room; ++k) {
@@ -13957,6 +15363,14 @@ static void ImportFromOneNote(HWND owner)
         g_loading = TRUE; /* the editor's change notices must not stamp the note with today's date */
         SetEditorRtf(note->editor, (BYTE *)rtf, strlen(rtf));
         g_loading = FALSE;
+        if (page_ink) {
+            int missed = 0;
+            int shapes = OneNoteDrawings(one, page->id, note, rtf, &missed);
+            if (shapes) {
+                drawn += shapes;
+                page_ink = missed;
+            }
+        }
         free(rtf);
         const WCHAR *name = page->name[0] ? page->name : title;
         wcsncpy_s(note->title, _countof(note->title), name[0] ? name : L"Untitled page", _TRUNCATE);
@@ -13971,6 +15385,7 @@ static void ImportFromOneNote(HWND owner)
         note->page_order = NextPageOrder(folder);
         note->page_level = page->level;
         if (page->created.dwLowDateTime || page->created.dwHighDateTime) note->created = page->created;
+        MakeCreatedUnique(note);
         if (page->modified.dwLowDateTime || page->modified.dwHighDateTime) note->modified = page->modified;
         else MarkNoteModified(note);
         SetNoteWindowTitle(note);
@@ -13980,6 +15395,7 @@ static void ImportFromOneNote(HWND owner)
         ++done;
     }
     SetCursor(old_cursor);
+    OneNoteSetFileKeeper(NULL);
     OneNoteFreeList(&list);
     OneNoteClose(one);
     if (done) {
@@ -13989,6 +15405,7 @@ static void ImportFromOneNote(HWND owner)
     }
     WCHAR report[700];
     int length = swprintf_s(report, _countof(report), L"%d page%s came in from OneNote.", done, done == 1 ? L"" : L"s");
+    if (drawn) length += swprintf_s(report + length, _countof(report) - length, L"\nDrawing strokes brought over: %d.", drawn);
     if (failed) length += swprintf_s(report + length, _countof(report) - length, L"\n%d could not be read.", failed);
     if (done < wanted - failed) {
         length += swprintf_s(report + length, _countof(report) - length,
@@ -13998,9 +15415,17 @@ static void ImportFromOneNote(HWND owner)
         length += swprintf_s(report + length, _countof(report) - length,
                              L"\nHandwriting and drawings (%d) stay in OneNote: the pages say where they were.", ink);
     }
+    if (g_attachments_kept) {
+        length += swprintf_s(report + length, _countof(report) - length, L"\nAttached files kept in Noted: %d.",
+                             g_attachments_kept);
+    }
     if (files) {
-        swprintf_s(report + length, _countof(report) - length,
-                   L"\nAttached files (%d) stay in OneNote: the pages say where they were.", files);
+        length += swprintf_s(report + length, _countof(report) - length,
+                             L"\nAttached files (%d) stay in OneNote: the pages say where they were.", files);
+    }
+    if (protected_sections) {
+        swprintf_s(report + length, _countof(report) - length, L"\nPassword-protected sections not read: %d.",
+                   protected_sections);
     }
     ShowStatusMessage(done ? L"\U0001F4E5 OneNote pages brought in." : L"Nothing came in from OneNote.");
     MessageBoxW(owner, report, APP_TITLE, MB_OK | (done ? MB_ICONINFORMATION : MB_ICONWARNING));
@@ -14427,7 +15852,8 @@ static void OpenCodeDialog(Note *note, HWND editor)
         }
     }
     if (!code) return;
-    if (!IsWindow(editor) || !NoteExists(note)) {
+    /* The page may show another note by now (a link in another window). */
+    if (!IsWindow(editor) || !NoteExists(note) || note->sealed || (editor == g_pane_editor && note != g_pane_note)) {
         free(code);
         return;
     }
@@ -14884,7 +16310,13 @@ static void HandleCommand(HWND owner, UINT command)
         break;
     case IDM_BACKUP_NOW:
         if (g_dirty) SaveAllNotes(owner, TRUE);
-        if (CreateBackup()) {
+        BOOL made = CreateBackup();
+        if (made && g_backup_missing[0]) {
+            WCHAR incomplete[320];
+            swprintf_s(incomplete, _countof(incomplete),
+                       L"The notes were backed up, but these could not be copied: %s", g_backup_missing);
+            MessageBoxW(owner, incomplete, APP_TITLE, MB_OK | MB_ICONWARNING);
+        } else if (made) {
             MessageBoxW(owner, L"Backup created in the Backups folder.",
                         APP_TITLE, MB_OK | MB_ICONINFORMATION);
         } else {
@@ -15010,16 +16442,20 @@ static void HandleCommand(HWND owner, UINT command)
                         APP_TITLE, MB_OK | MB_ICONINFORMATION);
         }
         break;
-    case IDM_ABOUT:
-        MessageBoxW(owner,
-                    L"Noted " NOTED_VERSION_TEXT L"\nA desktop sticky-notes and notebook app written in C.\n"
+    case IDM_ABOUT: {
+        WCHAR about[1024];
+        /* the version goes in as a value, so that the text around it can be translated */
+        swprintf_s(about, _countof(about),
+                    L"Noted %s\nA desktop sticky-notes and notebook app written in C.\n"
                     L"Made by - Apofisy -\n"
                     L"Built with AI: the code was written by Claude (Anthropic).\n\n"
-                    L"Global hotkeys (when enabled in Tools):\n"
+                    L"Global hotkeys (when switched on under File):\n"
                     L"  Ctrl+Alt+N  new note\n"
                     L"  Ctrl+Alt+H  show or hide all notes",
-                    APP_TITLE, MB_OK | MB_ICONINFORMATION);
+                    NOTED_VERSION_TEXT);
+        MessageBoxW(owner, about, APP_TITLE, MB_OK | MB_ICONINFORMATION);
         break;
+    }
     default:
         break;
     }
@@ -15872,8 +17308,9 @@ static LRESULT CALLBACK NoteWindowProc(HWND window, UINT message,
             /* Locked and shut: no text yet, so keep the saved links as they
              * are (restoring them would drop them all) and block typing. */
             SendMessageW(note->editor, EM_SETREADONLY, TRUE, 0);
-        } else if (!RestoreNoteLinks(note)) {
-            return -1;
+        } else {
+            /* A note too long to read back keeps its links as they are; it must not stop Noted starting. */
+            RestoreNoteLinks(note);
         }
         ApplyEditorTextTone(note);
         ApplyTitleBarTheme(window);
@@ -16192,6 +17629,8 @@ static LRESULT CALLBACK NoteWindowProc(HWND window, UINT message,
             free(note->sealed);
             free(note->link_text_snapshot);
             FreeNoteLinks(note->links);
+            if (note->files) SecureZeroMemory(note->files, (size_t)note->file_count * sizeof(*note->files));
+            free(note->files);
             free(note);
             if (!g_shutting_down) RefreshNoteList();
             if (!g_shutting_down) ScheduleSave();
@@ -17768,7 +19207,7 @@ static BOOL PlaceDrawingFloating(Note *note, HWND editor, IStream *stream, int p
     if (!ok) return FALSE;
     UpdatePictureDir();
     ok = ShapesAddPicture(editor, &note->shapes, path);
-    DeleteFileW(path);
+    EraseFile(path);
     if (!ok) return FALSE;
     static const int actions[] = { 0, 0, 0, SHAPE_ACTION_FRONT, SHAPE_ACTION_BEHIND, SHAPE_ACTION_SQUARE,
                                    SHAPE_ACTION_TOPBOTTOM };
@@ -18072,7 +19511,7 @@ static void MakePictureFloating(HWND window, Note *note, HWND editor)
     UpdatePictureDir();
     BOOL added = written && ShapesAddPictureAt(editor, &note->shapes, temporary, (int)at.x < 0 ? 0 : (int)at.x,
                                                (int)at.y + scroll.y, width, height, 3);
-    DeleteFileW(temporary);
+    EraseFile(temporary);
     if (!added) {
         SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&selection);
         MessageBoxW(window, L"Noted could not make this picture float.", APP_TITLE, MB_OK | MB_ICONINFORMATION);
@@ -18120,7 +19559,7 @@ static BOOL EditInlinePicture(HWND window, Note *note, HWND editor)
     BOOL ok = SketchEditPicture(window, bytes, size, 0, &shown_w, &shown_h, &result);
     free(bytes);
     if (!ok) return TRUE; /* closed without saving: nothing changes */
-    if (!NoteExists(note)) {
+    if (!NoteExists(note) || note->sealed || (editor == g_pane_editor && note != g_pane_note)) {
         result.png->lpVtbl->Release(result.png);
         return TRUE;
     }
@@ -18155,6 +19594,75 @@ static BOOL EditInlinePicture(HWND window, Note *note, HWND editor)
 
 static LONG InlinePictureAt(HWND editor, POINT client);
 
+/* The words of the picture that is selected, floating or in the line of text, put on the clipboard. */
+static void CopyPictureText(HWND window, Note *note, HWND editor, BOOL in_text)
+{
+    if (!note || !editor || note->sealed) return;
+    BYTE *bytes = NULL;
+    size_t size = 0;
+    WCHAR path[MAX_PATH * 2];
+    CHARRANGE selection;
+    SendMessageW(editor, EM_EXGETSEL, 0, (LPARAM)&selection);
+    if (!in_text && ShapesSelectedPictureFile(note->shapes, path, _countof(path))) {
+        FILE *file = NULL;
+        if (_wfopen_s(&file, path, L"rb") == 0 && file) {
+            long length = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : 0;
+            if (length > 0 && length <= (32 << 20) && fseek(file, 0, SEEK_SET) == 0) bytes = (BYTE *)malloc((size_t)length);
+            if (bytes) size = fread(bytes, 1, (size_t)length, file);
+            fclose(file);
+        }
+    } else if (selection.cpMax == selection.cpMin + 1) {
+        MemoryStream rtf = { 0 };
+        EDITSTREAM stream = { 0 };
+        stream.dwCookie = (DWORD_PTR)&rtf;
+        stream.pfnCallback = RtfWriteCallback;
+        SendMessageW(editor, EM_STREAMOUT, SF_RTF | SFF_SELECTION, (LPARAM)&stream);
+        int width_twips = 0, height_twips = 0;
+        if (rtf.data && !rtf.failed) bytes = PictureFromRtf(rtf.data, rtf.length, &size, &width_twips, &height_twips);
+        free(rtf.data);
+    }
+    if (!bytes || !size) {
+        free(bytes);
+        MessageBoxW(window, L"Click a picture first, then press Picture text.", APP_TITLE, MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    if (!OcrAvailable()) {
+        free(bytes);
+        MessageBoxW(window, L"Windows has no text recognition for your language. Add one in Windows Settings > "
+                    L"Time & language.", APP_TITLE, MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    HCURSOR before = SetCursor(LoadCursorW(NULL, IDC_WAIT));
+    WCHAR *text = OcrRead(bytes, size);
+    SetCursor(before);
+    free(bytes);
+    BOOL copied = FALSE;
+    if (text && text[0] && OpenClipboard(window)) {
+        size_t count = wcslen(text) + 1;
+        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, count * sizeof(WCHAR));
+        WCHAR *into = memory ? (WCHAR *)GlobalLock(memory) : NULL;
+        if (into) {
+            memcpy(into, text, count * sizeof(WCHAR));
+            GlobalUnlock(memory);
+            EmptyClipboard();
+            if (note && note->locked) NoteLockMarkLockedCopy();
+            copied = SetClipboardData(CF_UNICODETEXT, memory) != NULL;
+        }
+        if (memory && !copied) GlobalFree(memory);
+        CloseClipboard();
+    }
+    if (copied) {
+        WCHAR shown[1600];
+        _snwprintf_s(shown, _countof(shown), _TRUNCATE, L"%ls\n\n%ls",
+                     Tr(L"This text was copied. Paste it with Ctrl+V."), text);
+        MessageBoxW(window, shown, APP_TITLE, MB_OK | MB_ICONINFORMATION);
+    } else {
+        MessageBoxW(window, text && text[0] ? L"Noted could not copy the text." : L"No text was found in this picture.",
+                    APP_TITLE, MB_OK | MB_ICONINFORMATION);
+    }
+    free(text);
+}
+
 /* Double-click on a picture (in the text or floating): it opens in the Drawing board. */
 static BOOL PictureDoubleClick(Note *note, HWND editor, LPARAM lparam)
 {
@@ -18165,7 +19673,7 @@ static BOOL PictureDoubleClick(Note *note, HWND editor, LPARAM lparam)
     HWND window = GetAncestor(editor, GA_ROOT);
     int kind = ShapesSelectAt(editor, &note->shapes, screen); /* 1 picture, 2 shape */
     if (kind == 1) {
-        if (ShapesEditPicture(note->shapes, editor)) ShapesChanged(note, editor);
+        if (ShapesEditPicture(&note->shapes, editor)) ShapesChanged(note, editor);
         InvalidateRect(editor, NULL, FALSE);
         return TRUE;
     }
@@ -18251,6 +19759,7 @@ static BOOL ShowPictureContextMenu(Note *note, HWND editor, POINT screen)
         AppendMenuW(menu, MF_STRING, 9, L"Fit to the note's width");
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    if (kind != 2) AppendMenuW(menu, MF_STRING, 23, L"Copy text from picture");
     AppendMenuW(menu, MF_STRING, 20, L"Copy");
     AppendMenuW(menu, MF_STRING, 21, L"Cut");
     AppendMenuW(menu, MF_STRING, 22, kind == 3 ? L"Delete picture" : L"Delete");
@@ -18258,6 +19767,10 @@ static BOOL ShowPictureContextMenu(Note *note, HWND editor, POINT screen)
                                   GetAncestor(editor, GA_ROOT), NULL);
     DestroyMenu(menu);
     if (!command || !NoteExists(note)) return TRUE;
+    if (command == 23) {
+        CopyPictureText(GetAncestor(editor, GA_ROOT), note, editor, kind == 3);
+        return TRUE;
+    }
     static const int actions[] = { 0, SHAPE_ACTION_SQUARE, SHAPE_ACTION_TIGHT, SHAPE_ACTION_TOPBOTTOM,
                                    SHAPE_ACTION_BEHIND, SHAPE_ACTION_FRONT, SHAPE_ACTION_FILL,
                                    SHAPE_ACTION_DASH, SHAPE_ACTION_ROTATE, SHAPE_ACTION_FIT };
@@ -18270,9 +19783,9 @@ static BOOL ShowPictureContextMenu(Note *note, HWND editor, POINT screen)
         return TRUE;
     }
     if (command == 10) {
-        if (ShapesEditPicture(note->shapes, editor)) ShapesChanged(note, editor);
+        if (ShapesEditPicture(&note->shapes, editor)) ShapesChanged(note, editor);
     } else if (command == 11) {
-        if (ShapesEditFrames(note->shapes, editor)) ShapesChanged(note, editor);
+        if (ShapesEditFrames(&note->shapes, editor)) ShapesChanged(note, editor);
     } else if (command >= 1 && command <= 9) {
         if (ShapesAction(note->shapes, actions[command], editor)) ShapesChanged(note, editor);
     } else if (command == 20) {
@@ -18333,7 +19846,7 @@ static void RibbonEditPicture(HWND window)
                     MB_OK | MB_ICONINFORMATION);
         return;
     }
-    if (ShapesEditPicture(note->shapes, editor)) ShapesChanged(note, editor);
+    if (ShapesEditPicture(&note->shapes, editor)) ShapesChanged(note, editor);
 }
 
 static void RibbonShapeAction(int action)
@@ -18607,6 +20120,66 @@ static char *ShapeLines(const char *text, const char *tag, BOOL belonging)
 
 /* Rewrites one backup so that every note listed in `created` (by creation time) is encrypted in it.
  * Needs the encryption key (the note is being locked, so it is open). */
+static Note *LockedNoteMadeAt(FILETIME made)
+{
+    for (Note *note = g_notes; note; note = note->next) {
+        ULONGLONG now = HistoryTicks(note->created), then = HistoryTicks(made);
+        if (note->locked && then <= now && now - then <= RENUMBER_REACH) return note;
+    }
+    return NULL;
+}
+
+/* A shut note's file keys are inside its encrypted text: read for as long as old copies are cleaned. */
+static void LoadSealedNames(Note *note)
+{
+    if (note->files || !note->sealed) return;
+    BYTE *plain = NULL;
+    size_t length = 0;
+    if (!NoteLockOpen(note->sealed, note->sealed_length, &plain, &length)) return;
+    size_t inner = length - SealedTitleSize(plain, length);
+    TakeSealedFiles(note, plain, inner - SealedLinksSize(plain, inner));
+    SecureZeroMemory(plain, length);
+    free(plain);
+}
+
+static void ForgetShutNames(void)
+{
+    for (Note *note = g_notes; note; note = note->next) {
+        if (note->sealed) ForgetSealedNames(note);
+    }
+}
+
+/* The files an old copy of a locked note links to: encrypted in the Backups folder, readable copies erased. */
+static void SealBackupFiles(Note *note, const BYTE *links, size_t size)
+{
+    WCHAR folder[MAX_PATH], kept[MAX_PATH];
+    if (!AttachmentsFolder(folder, _countof(folder)) || !BackupAttachments(kept, _countof(kept))) return;
+    for (size_t pos = 0; pos + sizeof(FileLinkV4) <= size;) {
+        FileLinkV4 record;
+        memcpy(&record, links + pos, sizeof(record));
+        pos += sizeof(record);
+        size_t chars = record.target_length;
+        if (chars > (size - pos) / sizeof(WCHAR)) break;
+        WCHAR target[MAX_LINK_TARGET_CHARS + 1] = { 0 };
+        if (chars <= MAX_LINK_TARGET_CHARS) memcpy(target, links + pos, chars * sizeof(WCHAR));
+        pos += chars * sizeof(WCHAR);
+        NoteLink link = { 0, 0, target, NULL };
+        const WCHAR *name = LinkedFile(&link);
+        if (!name || FileIsShared(note, name)) continue;
+        WCHAR old[MAX_PATH * 2], live[MAX_PATH * 2], copy[MAX_PATH * 2];
+        swprintf_s(old, _countof(old), L"%s\\%s", kept, name);
+        swprintf_s(live, _countof(live), L"%s\\%s", folder, name);
+        LockedName(copy, _countof(copy), kept, note->created, name, L".locked");
+        const WCHAR *from = FileExists(old) ? old : live;
+        SealedName *entry = SealedEntry(note, 0, name, FileExists(from));
+        if (!entry || (!FileExists(copy) && !SealFile(from, copy, entry->key))) continue;
+        if (!FileStillNeeded(note, name)) {
+            EraseFile(old);
+            if (!NoteLinksFile(note, name)) EraseFile(live); /* taken out of the note before it was locked */
+        }
+    }
+}
+
 static BOOL ScrubOneBackup(const WCHAR *path, const FILETIME *created, int created_count)
 {
     size_t size = 0;
@@ -18623,6 +20196,8 @@ static BOOL ScrubOneBackup(const WCHAR *path, const FILETIME *created, int creat
         free(in);
         return FALSE;
     }
+    /* rewritten as the newest layout, so that builds which would lose the sealed links refuse it */
+    DWORD new_version = FILE_VERSION;
     WCHAR shapes_path[MAX_PATH];
     wcscpy_s(shapes_path, _countof(shapes_path), path);
     size_t path_length = wcslen(shapes_path);
@@ -18630,8 +20205,13 @@ static BOOL ScrubOneBackup(const WCHAR *path, const FILETIME *created, int creat
     size_t shapes_size = 0;
     BYTE *shapes_raw = ReadWholeFile(shapes_path, &shapes_size);
     char *shapes_text = NULL;
+    /* drawings that are there but cannot be read must not be left out of the sealed notes */
+    WIN32_FILE_ATTRIBUTE_DATA shapes_data;
+    BOOL shapes_lost = !shapes_raw && GetFileAttributesExW(shapes_path, GetFileExInfoStandard, &shapes_data) &&
+                       (shapes_data.nFileSizeLow || shapes_data.nFileSizeHigh);
     if (shapes_raw) {
         shapes_text = (char *)malloc(shapes_size + 1);
+        shapes_lost = !shapes_text;
         if (shapes_text) {
             memcpy(shapes_text, shapes_raw, shapes_size);
             shapes_text[shapes_size] = '\0';
@@ -18642,8 +20222,10 @@ static BOOL ScrubOneBackup(const WCHAR *path, const FILETIME *created, int creat
     ByteBuffer out = { 0 };
     BOOL ok = BufferAppend(&out, &header, sizeof(header)), changed = FALSE;
     size_t pos = sizeof(header);
-    char dropped_tags[64][20];
+    char (*dropped_tags)[20] = (char (*)[20])calloc((size_t)header.count + 1, 20);
     int dropped = 0;
+    ok = ok && dropped_tags && !shapes_lost;
+    BOOL ours = FALSE; /* holds a note sealed with the password in use */
     for (DWORD i = 0; ok && i < header.count; ++i) {
         size_t start = pos;
         FileNoteV4 record;
@@ -18685,25 +20267,70 @@ static BOOL ScrubOneBackup(const WCHAR *path, const FILETIME *created, int creat
 
         BOOL wanted = FALSE;
         for (int k = 0; k < created_count; ++k) {
-            if (SameTime(record.note.created, created[k])) wanted = TRUE;
+            /* a note given a new time because two shared one (MakeCreatedUnique) is found under its old one too */
+            ULONGLONG now = HistoryTicks(created[k]), then = HistoryTicks(record.note.created);
+            if (then <= now && now - then <= RENUMBER_REACH) wanted = TRUE;
         }
-        if (!wanted || NoteLockIsSealed(content, content_length)) {
-            ok = BufferAppend(&out, in + start, pos - start);
+        BOOL already = NoteLockIsSealed(content, content_length);
+        /* a note sealed by an earlier build still has its links in the open */
+        record.note.title[_countof(record.note.title) - 1] = L'\0';
+        BOOL as_is = !wanted || (already && !record.link_count && !TitleTells(record.note.title));
+        BYTE *joined = NULL;
+        size_t joined_length = 0;
+        if (wanted && already && as_is) {
+            BYTE *probe = NULL;
+            size_t probe_length = 0;
+            if (NoteLockOpen(content, content_length, &probe, &probe_length)) {
+                ours = TRUE;
+                SecureZeroMemory(probe, probe_length);
+                free(probe);
+            }
+        }
+        if (!as_is && already && !NoteLockOpen(content, content_length, &joined, &joined_length)) {
+            joined = NULL;
+            as_is = TRUE; /* sealed under another password */
+        }
+        if (as_is) {
+            ok = BufferAppend(&out, &record, sizeof(record)) && BufferAppend(&out, &extension, sizeof(extension)) &&
+                 BufferAppend(&out, &folder, sizeof(folder)) && BufferAppend(&out, &page, sizeof(page)) &&
+                 BufferAppend(&out, content, pos - (size_t)(content - in));
+            (void)start;
             continue;
         }
         char tag[24];
         sprintf_s(tag, sizeof(tag), "%08lX%08lX", (unsigned long)record.note.created.dwHighDateTime,
                   (unsigned long)record.note.created.dwLowDateTime);
         char *lines = shapes_text ? ShapeLines(shapes_text, tag, TRUE) : NULL;
+        if (shapes_text && !lines) {
+            free(joined);
+            ok = FALSE;
+            break;
+        }
         ShapeSet *shapes = NULL;
         ShapesLoadText(&shapes, lines ? lines : "");
-        size_t joined_length = 0;
-        BYTE *joined = RtfWithShapes(content, content_length, shapes, &joined_length, NULL, NULL);
+        if (!already) joined = RtfWithShapes(content, content_length, shapes, &joined_length, NULL, NULL);
+        Note *owner = LockedNoteMadeAt(record.note.created);
+        /* one sealed with its lists already only has its title left to take in */
+        BOOL complete = joined && already && !record.link_count &&
+                        (SealedLinksSize(joined, joined_length) ||
+                         (joined_length >= 12 && memcmp(joined + joined_length - 8, SEAL_FILES_MARK, 8) == 0) ||
+                         SealedTitleSize(joined, joined_length));
+        if (joined && owner && !complete) {
+            LoadSealedNames(owner);
+            SealBackupFiles(owner, in + links_start, pos - links_start);
+            if (!AppendSealedFiles(&joined, &joined_length, owner)) {
+                free(joined);
+                joined = NULL;
+            }
+        }
         ShapesFree(&shapes);
         free(lines);
         BYTE *sealed = NULL;
         size_t sealed_length = 0;
-        if (!joined || !NoteLockSeal(joined, joined_length, &sealed, &sealed_length) ||
+        if (!joined || !AppendSealedLinks(&joined, &joined_length, in + links_start, pos - links_start) ||
+            (TitleTells(record.note.title) && !SealedTitleSize(joined, joined_length) &&
+             !AppendSealedTitle(&joined, &joined_length, record.note.title)) ||
+            !NoteLockSeal(joined, joined_length, &sealed, &sealed_length) ||
             sealed_length > MAX_RTF_BYTES) {
             if (joined) {
                 SecureZeroMemory(joined, joined_length);
@@ -18716,22 +20343,23 @@ static BOOL ScrubOneBackup(const WCHAR *path, const FILETIME *created, int creat
         SecureZeroMemory(joined, joined_length);
         free(joined);
         record.note.note.content_length = (DWORD)sealed_length;
+        record.link_count = 0; /* they are inside the encrypted part now */
+        SecureZeroMemory(record.note.title, sizeof(record.note.title));
         extension.flags |= NOTE_EXT_LOCKED;
         ok = BufferAppend(&out, &record, sizeof(record)) && BufferAppend(&out, &extension, sizeof(extension)) &&
-             (header.version < 7 || BufferAppend(&out, &folder, sizeof(folder))) &&
-             (header.version < 8 || BufferAppend(&out, &page, sizeof(page))) &&
-             BufferAppend(&out, sealed, sealed_length) &&
-             BufferAppend(&out, in + links_start, pos - links_start);
+             BufferAppend(&out, &folder, sizeof(folder)) && BufferAppend(&out, &page, sizeof(page)) &&
+             BufferAppend(&out, sealed, sealed_length);
         free(sealed);
         if (ok) {
             changed = TRUE;
-            if (dropped < 64) strcpy_s(dropped_tags[dropped++], 20, tag);
+            ours = TRUE;
+            strcpy_s(dropped_tags[dropped++], 20, tag);
         }
     }
+    BOOL replaced = FALSE; /* the file on the disk now holds newly sealed notes */
     if (ok && pos < size) ok = BufferAppend(&out, in + pos, size - pos);
     if (ok && changed) {
-        DWORD version = header.version < 6 ? 6 : header.version;
-        memcpy(out.data + offsetof(FileHeader, version), &version, sizeof(version));
+        memcpy(out.data + offsetof(FileHeader, version), &new_version, sizeof(new_version));
         WCHAR temporary[MAX_PATH];
         swprintf_s(temporary, _countof(temporary), L"%s.tmp", path);
         FILE *file = _wfopen(temporary, L"wb");
@@ -18740,7 +20368,9 @@ static BOOL ScrubOneBackup(const WCHAR *path, const FILETIME *created, int creat
             written = fwrite(out.data, 1, out.length, file) == out.length;
             if (!NotesCloseDurably(file)) written = FALSE;
         }
-        if (written && MoveFileExW(temporary, path, MOVEFILE_REPLACE_EXISTING)) {
+        /* the readable bytes are erased, but only once the new file is in their place */
+        if (written && EraseAndReplace(temporary, path)) {
+            replaced = TRUE;
             /* its shapes: the lines of the notes now encrypted are taken out of the readable file */
             if (shapes_text) {
                 char *rest = _strdup(shapes_text);
@@ -18749,63 +20379,224 @@ static BOOL ScrubOneBackup(const WCHAR *path, const FILETIME *created, int creat
                     free(rest);
                     rest = next;
                 }
-                if (rest) {
+                if (!rest) {
+                    ok = FALSE;
+                } else {
                     if (rest[0]) {
                         WCHAR waiting[MAX_PATH + 8];
                         swprintf_s(waiting, _countof(waiting), L"%s.tmp", shapes_path);
                         FILE *shp = _wfopen(waiting, L"wb");
-                        if (shp) {
-                            fwrite(rest, 1, strlen(rest), shp);
-                            if (NotesCloseDurably(shp)) NotesReplaceFile(waiting, shapes_path);
+                        BOOL put = shp && fwrite(rest, 1, strlen(rest), shp) == strlen(rest);
+                        if (shp && !NotesCloseDurably(shp)) put = FALSE;
+                        if (!put || !EraseAndReplace(waiting, shapes_path)) {
+                            EraseFile(waiting);
+                            ok = FALSE;
                         }
-                    } else {
-                        DeleteFileW(shapes_path);
+                    } else if (!EraseFile(shapes_path)) {
+                        ok = FALSE;
                     }
                     free(rest);
                 }
             }
         } else {
-            DeleteFileW(temporary);
+            EraseFile(temporary);
             ok = FALSE;
         }
     }
+    free(dropped_tags);
     free(out.data);
     free(shapes_text);
     free(in);
+    /* kept beside the backup, so it still opens on another PC or if the settings are lost */
+    size_t end = wcslen(path);
+    if (((ok && ours) || replaced) && end > 4 && _wcsicmp(path + end - 4, L".dat") == 0) {
+        WCHAR ini[MAX_PATH * 2], settings[MAX_PATH];
+        wcscpy_s(ini, _countof(ini), path);
+        wcscpy_s(ini + end - 4, 5, L".ini");
+        if (GetSettingsPath(settings, _countof(settings))) NotesAddLockSettings(settings, ini);
+    }
     return ok;
 }
 
 /* Encrypts, inside every backup, the notes in `created` (their creation times). */
+static void ForOldCopies(void (*with)(const WCHAR *path, void *data), void *data)
+{
+    WCHAR root[MAX_PATH], path[MAX_PATH * 2], pattern[MAX_PATH * 2];
+    if (!GetNotedFolder(root, _countof(root))) return;
+    static const WCHAR *folders[] = { L"Backups", L"Damaged" };
+    /* first what a cleaning that was cut short left aside */
+    static const WCHAR *aside[] = { L"Backups\\notes-*.old", L"Damaged\\notes-*.old", L"notes.dat.*.old" };
+    for (int i = 0; i < 3; ++i) {
+        swprintf_s(pattern, _countof(pattern), L"%s\\%s", root, aside[i]);
+        WIN32_FIND_DATAW found;
+        HANDLE find = FindFirstFileW(pattern, &found);
+        if (find == INVALID_HANDLE_VALUE) continue;
+        do {
+            const WCHAR *in = i == 0 ? L"Backups\\" : i == 1 ? L"Damaged\\" : L"";
+            swprintf_s(path, _countof(path), L"%s\\%s%s", root, in, found.cFileName);
+            TidyReplaced(path);
+        } while (FindNextFileW(find, &found));
+        FindClose(find);
+    }
+    for (int i = 0; i < 2; ++i) {
+        swprintf_s(pattern, _countof(pattern), L"%s\\%s\\notes-*.dat", root, folders[i]);
+        WIN32_FIND_DATAW found;
+        HANDLE find = FindFirstFileW(pattern, &found);
+        if (find == INVALID_HANDLE_VALUE) continue;
+        do {
+            swprintf_s(path, _countof(path), L"%s\\%s\\%s", root, folders[i], found.cFileName);
+            with(path, data);
+        } while (FindNextFileW(find, &found));
+        FindClose(find);
+    }
+    static const WCHAR *left[] = { L"notes.dat.tmp", L"notes.dat.copy" };
+    for (int i = 0; i < 2; ++i) {
+        swprintf_s(path, _countof(path), L"%s\\%s", root, left[i]);
+        if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) with(path, data);
+    }
+}
+
+typedef struct {
+    const FILETIME *created;
+    int count;
+} NoteTimes;
+
+/* A copy too damaged to clean cannot be kept: it may hold the text in the open. */
+static void EraseUnreadable(const WCHAR *path)
+{
+    if (NotesFileCheck(path, NULL, NULL) != NOTES_DAMAGED) return;
+    EraseFile(path);
+    WCHAR shapes[MAX_PATH * 2];
+    wcscpy_s(shapes, _countof(shapes), path);
+    size_t length = wcslen(shapes);
+    if (length > 4 && _wcsicmp(shapes + length - 4, L".dat") == 0) {
+        wcscpy_s(shapes + length - 4, 5, L".shp");
+        EraseFile(shapes);
+    }
+}
+
+/* Old copies that could not be cleaned: the user is told, never left to think they were. */
+static int g_uncleaned;
+static WCHAR g_uncleaned_name[MAX_PATH];
+
+static void CountUncleaned(const WCHAR *path)
+{
+    EraseUnreadable(path);
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return;
+    const WCHAR *name = wcsrchr(path, L'\\');
+    if (!g_uncleaned++) wcscpy_s(g_uncleaned_name, _countof(g_uncleaned_name), name ? name + 1 : path);
+}
+
+static void ReportUncleaned(HWND owner)
+{
+    if (!g_uncleaned) return;
+    WCHAR text[MAX_PATH + 300];
+    swprintf_s(text, _countof(text),
+               L"%d old copies of your notes could not be cleaned and may still hold readable text, for "
+               L"example \"%s\". Close any program that uses them, then close Noted and unlock again.",
+               g_uncleaned, g_uncleaned_name);
+    g_uncleaned = 0;
+    MessageBoxW(owner, text, APP_TITLE, MB_OK | MB_ICONWARNING);
+}
+
+static void ScrubCopy(const WCHAR *path, void *data)
+{
+    const NoteTimes *times = (const NoteTimes *)data;
+    if (!ScrubOneBackup(path, times->created, times->count)) CountUncleaned(path);
+}
+
+/* Encrypts, inside every old copy, the notes in `created` (their creation times). */
 static void ScrubBackups(const FILETIME *created, int created_count)
 {
     if (created_count <= 0 || !NoteLockIsOpen()) return;
-    WCHAR folder[MAX_PATH];
-    if (!GetBackupFolder(folder, _countof(folder))) return;
-    WCHAR pattern[MAX_PATH];
-    swprintf_s(pattern, _countof(pattern), L"%s\\notes-*.dat", folder);
-    WIN32_FIND_DATAW data;
-    HANDLE find = FindFirstFileW(pattern, &data);
-    if (find == INVALID_HANDLE_VALUE) return;
-    do {
-        WCHAR path[MAX_PATH];
-        swprintf_s(path, _countof(path), L"%s\\%s", folder, data.cFileName);
-        ScrubOneBackup(path, created, created_count);
-    } while (FindNextFileW(find, &data));
-    FindClose(find);
+    NoteTimes times = { created, created_count };
+    WaitForAttachmentCopy();
+    g_uncleaned = 0;
+    ForOldCopies(ScrubCopy, &times);
+    ForgetShutNames();
+}
+
+/* ---- a locked note deleted for good leaves nothing behind ---- */
+static void RemoveFromCopy(const WCHAR *path, void *data)
+{
+    const NoteTimes *times = (const NoteTimes *)data;
+    if (NotesRemoveNotes(path, times->created, times->count) < 0) {
+        CountUncleaned(path);
+        return;
+    }
+    WCHAR shapes[MAX_PATH * 2];
+    wcscpy_s(shapes, _countof(shapes), path);
+    size_t length = wcslen(shapes), size = 0;
+    if (length <= 4 || _wcsicmp(shapes + length - 4, L".dat") != 0) return;
+    wcscpy_s(shapes + length - 4, 5, L".shp");
+    WIN32_FILE_ATTRIBUTE_DATA there;
+    if (!GetFileAttributesExW(shapes, GetFileExInfoStandard, &there) ||
+        (!there.nFileSizeLow && !there.nFileSizeHigh)) {
+        return; /* no drawings beside this copy */
+    }
+    BYTE *raw = ReadWholeFile(shapes, &size);
+    char *text = raw ? (char *)malloc(size + 1) : NULL;
+    if (text) {
+        memcpy(text, raw, size);
+        text[size] = '\0';
+    }
+    for (int i = 0; text && i < times->count; ++i) {
+        char tag[24];
+        sprintf_s(tag, sizeof(tag), "%08lX%08lX", (unsigned long)times->created[i].dwHighDateTime,
+                  (unsigned long)times->created[i].dwLowDateTime);
+        char *rest = ShapeLines(text, tag, FALSE);
+        free(text);
+        text = rest;
+    }
+    /* the other notes' drawings are in the same file: it is replaced whole or not at all */
+    if (!text || (strlen(text) != size && !EraseAndRewrite(shapes, text, strlen(text)))) CountUncleaned(path);
+    free(text);
+    free(raw);
+}
+
+static void EraseNoteFile(const WCHAR *path, const WCHAR *folder, const WCHAR *name, void *data)
+{
+    (void)data;
+    WCHAR plain[MAX_PATH * 2];
+    swprintf_s(plain, _countof(plain), L"%s\\%s", folder, name);
+    if (!FileStillNeeded(NULL, name)) EraseFile(plain);
+    EraseFile(path);
+}
+
+static void PurgeLockedRemains(const FILETIME *created, int count)
+{
+    NoteTimes times = { created, count };
+    WaitForAttachmentCopy();
+    g_uncleaned = 0;
+    ForOldCopies(RemoveFromCopy, &times);
+    for (int i = 0; i < count; ++i) {
+        for (int back = 0; back <= RENUMBER_REACH; ++back) {
+            ULARGE_INTEGER time;
+            time.LowPart = created[i].dwLowDateTime;
+            time.HighPart = created[i].dwHighDateTime;
+            time.QuadPart -= (ULONGLONG)back;
+            FILETIME made = { time.LowPart, time.HighPart };
+            WCHAR folder[MAX_PATH];
+            if (AttachmentsFolder(folder, _countof(folder))) ForNoteFiles(folder, made, EraseNoteFile, NULL);
+            if (PictureDirPath(folder, _countof(folder))) ForNoteFiles(folder, made, EraseNoteFile, NULL);
+            if (BackupAttachments(folder, _countof(folder))) ForNoteFiles(folder, made, EraseNoteFile, NULL);
+        }
+    }
 }
 
 /* Once per run, when the key is open: any note already locked (by an older build, say) gets the same treatment. */
 static void ScrubBackupsOfLockedNotes(void)
 {
     static BOOL done;
+    g_uncleaned = 0;
     if (done || !NoteLockIsOpen()) return;
-    done = TRUE;
     FILETIME times[MAX_NOTES];
     int count = 0;
     for (Note *note = g_notes; note && count < MAX_NOTES; note = note->next) {
         if (note->locked) times[count++] = note->created;
     }
     ScrubBackups(times, count);
+    done = !g_uncleaned; /* tried again at the next unlock when something was left */
 }
 
 static BOOL SealNote(Note *note)
@@ -18825,16 +20616,25 @@ static BOOL SealNote(Note *note)
     int embedded_count = 0;
     BYTE *joined = RtfWithShapes(rtf.data, rtf.length, note->shapes, &joined_length, embedded,
                                  &embedded_count);
-    if (joined) {
-        SecureZeroMemory(rtf.data, rtf.length);
-        free(rtf.data);
-        rtf.data = joined;
-        rtf.length = joined_length;
-    }
-    BOOL ok = NoteLockSeal(rtf.data, rtf.length, &sealed, &sealed_length);
     SecureZeroMemory(rtf.data, rtf.length);
     free(rtf.data);
-    if (!ok) return FALSE;
+    if (!joined) return FALSE; /* before any file is touched */
+    rtf.data = joined;
+    rtf.length = joined_length;
+    UpdateSealedFiles(note, embedded, embedded_count, TRUE);
+    BOOL ok = AppendSealedFiles(&rtf.data, &rtf.length, note) &&
+              AppendNoteLinks(&rtf.data, &rtf.length, note->links) &&
+              AppendSealedTitle(&rtf.data, &rtf.length, note->title) &&
+              NoteLockSeal(rtf.data, rtf.length, &sealed, &sealed_length);
+    SecureZeroMemory(rtf.data, rtf.length);
+    free(rtf.data);
+    if (!ok) {
+        RestoreSealedFiles(note); /* the note stays open: none of its files may be erased */
+        return FALSE;
+    }
+    FreeNoteLinks(note->links); /* they are inside the encrypted text now */
+    note->links = NULL;
+    ForgetSealedNames(note);
     ShapesLoadText(&note->shapes, ""); /* the shapes are inside the encrypted text now: nothing to show; this also lets go of the picture files */
     /* the pictures are inside the encrypted text now: their files go once that is saved */
     for (int i = 0; i < embedded_count && g_dropped_count < (int)_countof(g_dropped_pictures); ++i) {
@@ -18843,6 +20643,7 @@ static BOOL SealNote(Note *note)
     HideNote(note);
     note->sealed = sealed;
     note->sealed_length = sealed_length;
+    SecureZeroMemory(note->title, sizeof(note->title)); /* inside the encrypted text now */
     note->updating_links = TRUE;
     SetWindowTextW(note->editor, L"");
     SendMessageW(note->editor, EM_EMPTYUNDOBUFFER, 0, 0);
@@ -18867,67 +20668,89 @@ static BOOL OpenSealedNote(Note *note)
     return OpenSealedNoteFrom(note, plain, length);
 }
 
+/* The floating pictures kept inside a locked note, written back to the pictures folder. */
+static BOOL WriteSealedPictures(const BYTE *cursor, const BYTE *end)
+{
+    WCHAR picture_dir[MAX_PATH];
+    if (!PictureDirPath(picture_dir, _countof(picture_dir))) return TRUE;
+    CreateDirectoryW(picture_dir, NULL);
+    while (cursor < end) {
+        const BYTE *zero = (const BYTE *)memchr(cursor, 0, (size_t)(end - cursor));
+        if (!zero || zero - cursor > 39 || zero + 1 + 4 > end) break;
+        char name8[48];
+        memcpy(name8, cursor, (size_t)(zero - cursor));
+        name8[zero - cursor] = '\0';
+        DWORD size32 = 0;
+        memcpy(&size32, zero + 1, 4);
+        const BYTE *body = zero + 1 + 4;
+        if (size32 == 0 || body + size32 > end) break;
+        BOOL plain_name = name8[0] != '\0';
+        for (const char *c = name8; *c; ++c) {
+            if (!((*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') ||
+                  *c == '.' || *c == '_' || *c == '-')) {
+                plain_name = FALSE;
+            }
+        }
+        if (plain_name) {
+            WCHAR name[48], path[MAX_PATH * 2];
+            MultiByteToWideChar(CP_UTF8, 0, name8, -1, name, (int)_countof(name));
+            swprintf_s(path, _countof(path), L"%s\\%s", picture_dir, name);
+            if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+                HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+                DWORD wrote = 0;
+                BOOL written = file != INVALID_HANDLE_VALUE && WriteFile(file, body, size32, &wrote, NULL) &&
+                               wrote == size32;
+                if (file != INVALID_HANDLE_VALUE && !CloseHandle(file)) written = FALSE;
+                if (!written) {
+                    /* the only copy is the encrypted one: it stays */
+                    if (file != INVALID_HANDLE_VALUE) DeleteFileW(path);
+                    return FALSE;
+                }
+            }
+        }
+        cursor = body + size32;
+    }
+    return TRUE;
+}
+
+/* Where the floating pictures start in what follows the text; `length` when there are none. */
+static size_t SealedPicturesAt(const char *shape_text, size_t length)
+{
+    const size_t picture_mark = sizeof(SEAL_PICTURES_MARK) - 1;
+    for (size_t i = 0; i + picture_mark <= length; ++i) {
+        if (shape_text[i] == '\r' && memcmp(shape_text + i, SEAL_PICTURES_MARK, picture_mark) == 0) return i;
+    }
+    return length;
+}
+
 /* Puts the decrypted text of a sealed note back in its editor; takes over `plain` (frees it). */
 static BOOL OpenSealedNoteFrom(Note *note, BYTE *plain, size_t length)
 {
     note->updating_links = TRUE;
     SendMessageW(note->editor, EM_SETREADONLY, FALSE, 0);
+    size_t plain_length = length;
+    WCHAR title[MAX_NOTE_TITLE_CHARS] = L"";
+    size_t title_size = SealedTitleSize(plain, length);
+    if (title_size) TakeSealedTitle(title, plain, length, title_size);
+    length -= title_size;
+    size_t links_size = SealedLinksSize(plain, length);
+    length -= links_size;
+    length -= TakeSealedFiles(note, plain, length);
+    BOOL files_ok = RestoreSealedFiles(note);
     const char *shape_text = NULL;
     size_t text_length = HistoryTextLength(plain, length, &shape_text);
     BOOL ok = SetEditorRtf(note->editor, plain, text_length);
+    BOOL pictures_ok = files_ok;
     if (ok && shape_text) {
         size_t shape_bytes = length - (text_length + sizeof(SEAL_SHAPES_MARK) - 1);
-        /* the floating pictures, if any, follow the shapes: put their files back in the pictures folder */
-        const size_t picture_mark = sizeof(SEAL_PICTURES_MARK) - 1;
-        size_t picture_at = shape_bytes;
-        for (size_t i = 0; i + picture_mark <= shape_bytes; ++i) {
-            if (shape_text[i] == '\r' && memcmp(shape_text + i, SEAL_PICTURES_MARK, picture_mark) == 0) {
-                picture_at = i;
-                break;
-            }
+        /* the floating pictures, if any, follow the shapes */
+        size_t picture_at = SealedPicturesAt(shape_text, shape_bytes);
+        if (picture_at < shape_bytes &&
+            !WriteSealedPictures((const BYTE *)shape_text + picture_at + sizeof(SEAL_PICTURES_MARK) - 1,
+                                 (const BYTE *)shape_text + shape_bytes)) {
+            pictures_ok = FALSE;
         }
-        if (picture_at < shape_bytes) {
-            WCHAR picture_dir[MAX_PATH];
-            if (PictureDirPath(picture_dir, _countof(picture_dir))) {
-                CreateDirectoryW(picture_dir, NULL);
-                const BYTE *cursor = (const BYTE *)shape_text + picture_at + picture_mark;
-                const BYTE *end = (const BYTE *)shape_text + shape_bytes;
-                while (cursor < end) {
-                    const BYTE *zero = (const BYTE *)memchr(cursor, 0, (size_t)(end - cursor));
-                    if (!zero || zero - cursor > 39 || zero + 1 + 4 > end) break;
-                    char name8[48];
-                    memcpy(name8, cursor, (size_t)(zero - cursor));
-                    name8[zero - cursor] = '\0';
-                    DWORD size32 = 0;
-                    memcpy(&size32, zero + 1, 4);
-                    const BYTE *body = zero + 1 + 4;
-                    if (size32 == 0 || body + size32 > end) break;
-                    BOOL plain_name = name8[0] != '\0';
-                    for (const char *c = name8; *c; ++c) {
-                        if (!((*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') ||
-                              *c == '.' || *c == '_' || *c == '-')) {
-                            plain_name = FALSE;
-                        }
-                    }
-                    if (plain_name) {
-                        WCHAR name[48], path[MAX_PATH * 2];
-                        MultiByteToWideChar(CP_UTF8, 0, name8, -1, name, (int)_countof(name));
-                        swprintf_s(path, _countof(path), L"%s\\%s", picture_dir, name);
-                        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
-                            HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW,
-                                                      FILE_ATTRIBUTE_NORMAL, NULL);
-                            if (file != INVALID_HANDLE_VALUE) {
-                                DWORD wrote = 0;
-                                WriteFile(file, body, size32, &wrote, NULL);
-                                CloseHandle(file);
-                            }
-                        }
-                    }
-                    cursor = body + size32;
-                }
-            }
-        }
-        char *copy = (char *)malloc(picture_at + 1);
+        char *copy = pictures_ok ? (char *)malloc(picture_at + 1) : NULL;
         if (copy) {
             memcpy(copy, shape_text, picture_at);
             copy[picture_at] = '\0';
@@ -18936,17 +20759,35 @@ static BOOL OpenSealedNoteFrom(Note *note, BYTE *plain, size_t length)
             free(copy);
         }
     }
+    if (ok && pictures_ok && links_size) {
+        TakeSealedLinks(note, plain + plain_length - title_size - links_size, links_size - 12);
+    }
+    if (!pictures_ok) SetWindowTextW(note->editor, L"");
     SendMessageW(note->editor, EM_EMPTYUNDOBUFFER, 0, 0);
     note->updating_links = FALSE;
-    SecureZeroMemory(plain, length);
+    SecureZeroMemory(plain, plain_length);
     free(plain);
+    if (!pictures_ok) {
+        ok = FALSE;
+        MessageBoxW(g_manager, L"Noted could not put the pictures of a locked note back (is the disk full?). "
+                               L"The note stays locked. Free some space and unlock it again.",
+                    APP_TITLE, MB_OK | MB_ICONERROR);
+    }
     if (!ok) {
+        /* the note stays shut: nothing this attempt brought back may stay readable */
+        for (int place = 0; place < 2; ++place) {
+            WCHAR folder[MAX_PATH];
+            if (SealedFolder(place, folder, _countof(folder))) ForNoteFiles(folder, note->created, DropLeftOpen, note);
+        }
+        ForgetSealedNames(note);
         SendMessageW(note->editor, EM_SETREADONLY, TRUE, 0);
         return FALSE;
     }
     free(note->sealed);
     note->sealed = NULL;
     note->sealed_length = 0;
+    if (title_size) wcscpy_s(note->title, _countof(note->title), title);
+    SetNoteWindowTitle(note);
     RestoreNoteLinks(note);
     ApplyEditorTextTone(note);
     if (note == g_pane_note) LoadNoteIntoPane(note, TRUE);
@@ -18963,28 +20804,20 @@ static BOOL LockDialogsDark(void)
 
 static void ShowRecoveryCode(HWND owner, const WCHAR *code)
 {
-    if (OpenClipboard(owner)) {
-        EmptyClipboard();
-        size_t bytes = (wcslen(code) + 1) * sizeof(WCHAR);
-        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
-        if (memory) {
-            void *data = GlobalLock(memory);
-            if (data) {
-                memcpy(data, code, bytes);
-                GlobalUnlock(memory);
-                if (!SetClipboardData(CF_UNICODETEXT, memory)) GlobalFree(memory);
-            } else {
-                GlobalFree(memory);
-            }
-        }
-        CloseClipboard();
-    }
-    int email = NoteLockShowRecoveryCode(
+    BOOL email = FALSE;
+    /* shown again when the email is called off, so the code is not lost with it */
+    while (NoteLockShowRecoveryCode(
         owner, L"Noted - Recovery code",
-        L"Your recovery code (already copied to the clipboard). Save it somewhere safe, away from "
-        L"Noted. If the password is ever forgotten, Forgot password? on the Review tab takes this "
-        L"code instead and lets you set a new one.",
-        code);
+        L"Your recovery code. Save it somewhere safe, away from Noted: press Copy, or write it down. If "
+        L"the password is ever forgotten, Forgot password? on the Review tab takes this code instead and "
+        L"lets you set a new one.",
+        code)) {
+        if (MessageBoxW(owner, L"Anyone who can read that email can open your locked notes. Put the code in "
+                               L"an email draft?", APP_TITLE, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
+            email = TRUE;
+            break;
+        }
+    }
     if (email) {
         /* Nothing is sent by Noted: the mail app opens with a draft, and you press Send. */
         WCHAR link[300];
@@ -19021,6 +20854,17 @@ static BOOL AskLockPassword(HWND owner, const WCHAR *message)
                     MB_OK | MB_ICONWARNING);
     }
     return FALSE;
+}
+
+/* Deleting a locked note takes the password. With none set any more, the question already asked is all. */
+static BOOL MayDeleteLocked(void)
+{
+    WCHAR path[MAX_PATH];
+    SettingsPath(path);
+    if (!NoteLockHasPassword(path)) return TRUE;
+    BOOL ok = AskLockPassword(g_manager, L"Type your Noted password to delete locked notes for good.");
+    if (!AnyNoteOpenLocked()) NoteLockForget();
+    return ok;
 }
 
 /* A copy of the lock settings in the Backups folder, in case settings.ini is ever lost or damaged. */
@@ -19070,11 +20914,13 @@ static BOOL EnsureLockKey(HWND owner)
 /* Notes locked under a password that was later started over (a separate helper tool keeps its check data):
  * they open only with that older password or its recovery code. They come out unlocked, since the
  * current password is not the one they were sealed with. Returns how many were opened. */
-static int OpenOlderLockedNotes(HWND owner, Note **notes, int count)
+static int OpenOlderLockedNotes(HWND owner, Note **notes, int count, BOOL keep_locked)
 {
     WCHAR path[MAX_PATH];
     SettingsPath(path);
     if (!NoteLockHasOld(path)) return 0;
+    /* they can stay locked when there is a current password to lock them under */
+    BOOL keep = keep_locked && NoteLockHasPassword(path) && NoteLockIsOpen();
     int pending = 0;
     for (int i = 0; i < count; ++i) {
         if (notes[i]->sealed) ++pending;
@@ -19084,8 +20930,8 @@ static int OpenOlderLockedNotes(HWND owner, Note **notes, int count)
         WCHAR text[256];
         if (!NoteLockPrompt(owner, L"Noted - Older password",
                             attempt ? L"That is not right. Try again."
-                                    : L"Some locked notes use an older password that was started over. "
-                                      L"Type that older password (or its recovery code) to open them.",
+                                    : L"Some locked notes did not open: they use an older password, or are "
+                                      L"damaged. Type the older password (or its recovery code), or Cancel.",
                             FALSE, L"Password", TRUE, text, _countof(text))) {
             return 0;
         }
@@ -19097,8 +20943,11 @@ static int OpenOlderLockedNotes(HWND owner, Note **notes, int count)
             size_t length = 0;
             if (NoteLockOpenWithOld(path, text, note->sealed, note->sealed_length, &plain, &length) &&
                 OpenSealedNoteFrom(note, plain, length)) {
-                note->locked = FALSE;
-                SetNoteWindowTitle(note);
+                if (!keep) {
+                    note->locked = FALSE;
+                    ReleaseSealedFiles(note);
+                    SetNoteWindowTitle(note);
+                }
                 ++opened;
             }
         }
@@ -19132,10 +20981,15 @@ static BOOL UnlockLockedNotes(HWND owner)
             if (left_count < MAX_NOTES) left[left_count++] = note;
         }
     }
+    BOOL unlocked_older = FALSE;
     if (left_count) {
-        int older = OpenOlderLockedNotes(owner, left, left_count);
+        int older = OpenOlderLockedNotes(owner, left, left_count, TRUE);
         opened += older;
         failed -= older;
+        if (older) {
+            unlocked_older = !NoteLockHasPassword(settings);
+            SaveAllNotes(owner, TRUE); /* straight away, under the current password */
+        }
     }
     ScrubBackupsOfLockedNotes(); /* the key is open: old backups must hold no readable copy */
     RefreshNoteList();
@@ -19146,10 +21000,15 @@ static BOOL UnlockLockedNotes(HWND owner)
                opened, opened == 1 ? L" is" : L"s are",
                failed ? Tr(L" Some could not be opened.") : L"");
     ShowStatusMessage(message);
+    if (unlocked_older) {
+        MessageBoxW(owner, L"Notes from an older password are no longer locked, because no current password is "
+                           L"set. Set one and lock them again.", APP_TITLE, MB_OK | MB_ICONWARNING);
+    }
+    ReportUncleaned(owner);
     return TRUE;
 }
 
-static void LockAllNow(BOOL quiet)
+static BOOL LockAllNow(BOOL quiet)
 {
     BOOL all_sealed = TRUE;
     int sealed = 0;
@@ -19162,12 +21021,47 @@ static void LockAllNow(BOOL quiet)
     if (all_sealed) NoteLockForget();
     if (sealed) ScheduleSave();
     RefreshNoteList();
-    if (!quiet) {
+    if (!all_sealed) {
+        const WCHAR *still = L"Some locked notes could not be locked and are still open.";
+        ShowStatusMessage(still);
+        if (!quiet) MessageBoxW(g_manager, still, APP_TITLE, MB_OK | MB_ICONWARNING);
+    } else if (!quiet) {
         ShowStatusMessage(sealed ? L"\U0001F510 Locked notes are hidden again."
                                  : L"\U0001F510 Locked notes are already hidden.");
     }
+    return all_sealed;
 }
 
+
+/* Notes locked by an earlier build have their link addresses in the open, in notes.dat and the backups.
+ * Only the password can put them inside the encrypted text. */
+static void ProtectOlderLocks(HWND window)
+{
+    BOOL exposed = FALSE;
+    for (Note *note = g_notes; note; note = note->next) {
+        if (note->sealed && (note->links || TitleTells(note->title))) exposed = TRUE;
+    }
+    if (!exposed ||
+        MessageBoxW(window, L"Some notes locked earlier still have their titles or link addresses stored "
+                            L"unencrypted. Type your password to protect them now?", APP_TITLE,
+                    MB_YESNO | MB_ICONWARNING) != IDYES ||
+        !UnlockLockedNotes(window)) {
+        return;
+    }
+    static FILETIME times[MAX_NOTES];
+    int count = 0;
+    for (Note *note = g_notes; note && count < MAX_NOTES; note = note->next) {
+        if (note->locked) times[count++] = note->created;
+    }
+    for (Note *note = g_notes; note; note = note->next) {
+        if (note->locked && !note->sealed) SealNote(note);
+    }
+    SaveAllNotes(window, TRUE);
+    /* that save may have made the day's backup, from the file that still had the addresses readable */
+    ScrubBackups(times, count);
+    LockAllNow(FALSE); /* forgets the key, and says the notes are hidden */
+    ReportUncleaned(window);
+}
 static void ToggleLockOnSelection(HWND window, Note **chosen, int count)
 {
     if (count <= 0) return;
@@ -19178,29 +21072,47 @@ static void ToggleLockOnSelection(HWND window, Note **chosen, int count)
     WCHAR message[160];
     if (!all_locked) {
         if (!EnsureLockKey(window)) return;
-        int done = 0;
+        int done = 0, refused = 0;
         FILETIME to_scrub[MAX_NOTES];
         int scrub_count = 0;
-        for (int i = 0; i < count; ++i) {
-            if (!chosen[i]->locked && NoteExists(chosen[i])) to_scrub[scrub_count++] = chosen[i]->created;
+        g_still_readable = 0;
+        static Note *locking[MAX_NOTES];
+        int locking_count = 0;
+        for (int i = 0; i < count && locking_count < MAX_NOTES; ++i) {
+            if (NoteExists(chosen[i]) && !chosen[i]->locked) locking[locking_count++] = chosen[i];
         }
-        ScrubBackups(to_scrub, scrub_count); /* no readable copy of these notes may stay in a backup */
-        g_seal_left_out = 0;
-        for (int i = 0; i < count; ++i) {
-            Note *note = chosen[i];
-            if (note->locked || !NoteExists(note)) continue;
+        for (int i = 0; i < locking_count; ++i) locking[i]->locked = TRUE;
+        for (int i = 0; i < locking_count; ++i) {
+            Note *note = locking[i];
             note->locked = TRUE;
-            if (SealNote(note)) ++done;
+            if (SealNote(note)) {
+                ++done;
+                to_scrub[scrub_count++] = note->created;
+            } else {
+                /* it stays as it was, without a lock */
+                note->locked = FALSE;
+                ReleaseSealedFiles(note);
+                SetNoteWindowTitle(note);
+                ++refused;
+            }
         }
-        int left_out = g_seal_left_out;
+        /* no readable copy of these notes may stay in a backup (after sealing: the file keys are needed) */
+        ScrubBackups(to_scrub, scrub_count);
         ScrubBackupsOfLockedNotes();
+        AiUiForgetPictures(); /* what the AI read from their pictures */
         if (done) PlaySoundEvent(SND_LOCK);
         ScheduleSave();
         SaveAllNotes(window, TRUE); /* straight away: the pictures' own files are removed after it */
-        if (left_out > 0) {
-            MessageBoxW(window, L"Some pictures are too big to go inside a locked note. They are kept, but "
-                                L"their files in the pictures folder are NOT encrypted.", APP_TITLE,
-                        MB_OK | MB_ICONWARNING);
+        /* that save may have made the day's backup, from the file that still had the text readable */
+        ScrubBackups(to_scrub, scrub_count);
+        ReportUncleaned(window);
+        if (refused) {
+            MessageBoxW(window, L"Some notes could not be locked and were left as they were. Free some disk "
+                                L"space and try again.", APP_TITLE, MB_OK | MB_ICONERROR);
+        }
+        if (g_still_readable > 0) {
+            MessageBoxW(window, L"Some files of these notes are still readable: they are also used by a note that is not "
+                                L"locked, or could not be encrypted.", APP_TITLE, MB_OK | MB_ICONWARNING);
         }
         swprintf_s(message, _countof(message),
                    L"\U0001F512 %d note%s locked. Their text is now stored encrypted.",
@@ -19221,13 +21133,14 @@ static void ToggleLockOnSelection(HWND window, Note **chosen, int count)
             if (!NoteExists(note)) continue;
             if (OpenSealedNote(note)) {
                 note->locked = FALSE;
+                ReleaseSealedFiles(note);
                 SetNoteWindowTitle(note);
                 ++done;
             } else if (left_count < MAX_NOTES) {
                 left[left_count++] = note;
             }
         }
-        if (left_count) done += OpenOlderLockedNotes(window, left, left_count);
+        if (left_count) done += OpenOlderLockedNotes(window, left, left_count, FALSE);
         ScheduleSave();
         swprintf_s(message, _countof(message), L"\U0001F513 Lock removed from %d note%s.",
                    done, done == 1 ? L"" : L"s");
@@ -19235,6 +21148,259 @@ static void ToggleLockOnSelection(HWND window, Note **chosen, int count)
     RefreshNoteList();
     if (g_pane_note && NoteExists(g_pane_note)) LoadNoteIntoPane(g_pane_note, TRUE);
     ShowStatusMessage(message);
+}
+
+/* ---- old copies follow the password ----------------------------------------------------------------
+ * After a change, the locked notes in every backup are sealed again under the new password; after a
+ * removal they are unlocked there too. The lock settings kept beside each backup follow. */
+typedef struct {
+    BYTE old_key[NOTE_LOCK_KEY_BYTES];
+    BOOL unlock;
+} Rekey;
+
+/* The files a backup's copy of a note needs once that copy has no lock. */
+static BOOL UnsealBackupFiles(const Note *note)
+{
+    BOOL all = TRUE;
+    WCHAR kept[MAX_PATH], live[MAX_PATH], pictures[MAX_PATH], target[MAX_PATH * 2], locked[MAX_PATH * 2];
+    if (!BackupAttachments(kept, _countof(kept)) || !AttachmentsFolder(live, _countof(live)) ||
+        !PictureDirPath(pictures, _countof(pictures))) {
+        return FALSE;
+    }
+    for (int i = 0; i < note->file_count; ++i) {
+        const SealedName *entry = &note->files[i];
+        const WCHAR *folder = entry->place == 1 ? pictures : kept;
+        swprintf_s(target, _countof(target), L"%s\\%s", folder, entry->name);
+        if (FileExists(target)) continue;
+        LockedName(locked, _countof(locked), folder, note->created, entry->name, L".locked");
+        if (!FileExists(locked) && entry->place == 0) {
+            LockedName(locked, _countof(locked), live, note->created, entry->name, L".locked");
+        }
+        if (FileExists(locked) && !UnsealFile(locked, target, entry->key)) all = FALSE;
+    }
+    return all;
+}
+
+/* FALSE when the copy could not be brought up to date. */
+static BOOL RekeyOneBackup(const WCHAR *path, const Rekey *rekey)
+{
+    size_t size = 0;
+    BYTE *in = ReadWholeFile(path, &size);
+    FileHeader header = { 0 };
+    if (in && size >= sizeof(header)) memcpy(&header, in, sizeof(header));
+    if (header.magic != FILE_MAGIC || header.version < 1 || header.version > FILE_VERSION ||
+        header.count > MAX_NOTES) {
+        free(in);
+        return FALSE;
+    }
+    if (header.version < 5) { /* from before notes could be locked */
+        free(in);
+        return TRUE;
+    }
+    WCHAR shapes_path[MAX_PATH * 2], shapes_waiting[MAX_PATH * 2 + 8];
+    wcscpy_s(shapes_path, _countof(shapes_path), path);
+    size_t path_length = wcslen(shapes_path);
+    if (path_length > 4) wcscpy_s(shapes_path + path_length - 4, 5, L".shp");
+    swprintf_s(shapes_waiting, _countof(shapes_waiting), L"%s.tmp", shapes_path);
+    FILE *shapes_file = NULL; /* the drawings of notes that lose their lock are written there */
+
+    ByteBuffer out = { 0 };
+    BOOL ok = BufferAppend(&out, &header, sizeof(header)), changed = FALSE, others = FALSE, complete = TRUE;
+    size_t pos = sizeof(header);
+    for (DWORD i = 0; ok && i < header.count; ++i) {
+        FileNoteV4 record;
+        FileNoteExtV5 extension;
+        FileNoteExtV7 folder = { 0 };
+        FileNoteExtV8 page = { 0 };
+        size_t fixed = sizeof(record) + sizeof(extension) + (header.version >= 7 ? sizeof(folder) : 0) +
+                       (header.version >= 8 ? sizeof(page) : 0);
+        if (fixed > size - pos) { ok = FALSE; break; }
+        const BYTE *at = in + pos;
+        memcpy(&record, at, sizeof(record));
+        at += sizeof(record);
+        memcpy(&extension, at, sizeof(extension));
+        at += sizeof(extension);
+        if (header.version >= 7) { memcpy(&folder, at, sizeof(folder)); at += sizeof(folder); }
+        if (header.version >= 8) memcpy(&page, at, sizeof(page));
+        pos += fixed;
+        DWORD content_length = record.note.note.content_length;
+        if (content_length == 0 || content_length > MAX_RTF_BYTES || content_length > size - pos ||
+            record.link_count > MAX_NOTE_LINKS) {
+            ok = FALSE;
+            break;
+        }
+        const BYTE *content = in + pos;
+        pos += content_length;
+        size_t links_start = pos;
+        for (DWORD link = 0; ok && link < record.link_count; ++link) {
+            FileLinkV4 entry;
+            if (sizeof(entry) > size - pos) { ok = FALSE; break; }
+            memcpy(&entry, in + pos, sizeof(entry));
+            pos += sizeof(entry);
+            if ((unsigned long long)entry.target_length * sizeof(WCHAR) > size - pos) { ok = FALSE; break; }
+            pos += (size_t)entry.target_length * sizeof(WCHAR);
+        }
+        if (!ok) break;
+
+        BYTE *plain = NULL;
+        size_t length = 0;
+        BOOL sealed_note = NoteLockIsSealed(content, content_length);
+        if (sealed_note && !NoteLockOpenUsing(rekey->old_key, content, content_length, &plain, &length)) {
+            BYTE *now = NULL;
+            size_t now_length = 0;
+            if (NoteLockOpen(content, content_length, &now, &now_length)) {
+                SecureZeroMemory(now, now_length);
+                free(now);
+            } else {
+                others = TRUE; /* under an older password still: its settings must stay */
+            }
+        }
+        const BYTE *body = content, *links = in + links_start;
+        size_t body_length = content_length, links_length = pos - links_start;
+        BYTE *sealed = NULL;
+        if (plain && !rekey->unlock) {
+            size_t sealed_length = 0;
+            ok = NoteLockSeal(plain, length, &sealed, &sealed_length) && sealed_length <= MAX_RTF_BYTES;
+            body = sealed;
+            body_length = sealed_length;
+            changed = TRUE;
+        } else if (plain) {
+            size_t title_size = SealedTitleSize(plain, length), inner = length - title_size;
+            if (title_size) TakeSealedTitle(record.note.title, plain, length, title_size);
+            size_t links_size = SealedLinksSize(plain, inner);
+            inner -= links_size;
+            Note files = { 0 };
+            files.created = record.note.created;
+            inner -= TakeSealedFiles(&files, plain, inner);
+            if (!UnsealBackupFiles(&files)) complete = FALSE;
+            ForgetSealedNames(&files);
+            const char *shape_text = NULL;
+            size_t text_length = HistoryTextLength(plain, inner, &shape_text);
+            body = plain;
+            body_length = text_length;
+            if (links_size) {
+                links = plain + length - title_size - links_size;
+                links_length = links_size - 12;
+                record.link_count = 0;
+                for (size_t k = 0; k + sizeof(FileLinkV4) <= links_length; ++record.link_count) {
+                    FileLinkV4 entry;
+                    memcpy(&entry, links + k, sizeof(entry));
+                    k += sizeof(entry) + (size_t)entry.target_length * sizeof(WCHAR);
+                }
+            }
+            if (shape_text) {
+                size_t shape_bytes = inner - (text_length + sizeof(SEAL_SHAPES_MARK) - 1);
+                size_t picture_at = SealedPicturesAt(shape_text, shape_bytes);
+                if (picture_at < shape_bytes &&
+                    !WriteSealedPictures((const BYTE *)shape_text + picture_at + sizeof(SEAL_PICTURES_MARK) - 1,
+                                         (const BYTE *)shape_text + shape_bytes)) {
+                    complete = FALSE;
+                }
+                char *copy = picture_at ? (char *)malloc(picture_at + 1) : NULL;
+                if (copy) {
+                    memcpy(copy, shape_text, picture_at);
+                    copy[picture_at] = '\0';
+                    ShapeSet *shapes = NULL;
+                    ShapesLoadText(&shapes, copy);
+                    if (ShapesAny(shapes)) {
+                        if (!shapes_file) {
+                            size_t old_size = 0;
+                            BYTE *old = ReadWholeFile(shapes_path, &old_size);
+                            WIN32_FILE_ATTRIBUTE_DATA there;
+                            /* drawings that are there but cannot be read must not be written over */
+                            BOOL lost = !old && GetFileAttributesExW(shapes_path, GetFileExInfoStandard, &there) &&
+                                        (there.nFileSizeLow || there.nFileSizeHigh);
+                            shapes_file = lost ? NULL : _wfopen(shapes_waiting, L"wb");
+                            if (shapes_file && old) fwrite(old, 1, old_size, shapes_file);
+                            free(old);
+                        }
+                        if (shapes_file) {
+                            char tag[24];
+                            sprintf_s(tag, sizeof(tag), "%08lX%08lX", (unsigned long)record.note.created.dwHighDateTime,
+                                      (unsigned long)record.note.created.dwLowDateTime);
+                            ShapesWrite(shapes, shapes_file, tag);
+                        } else {
+                            ok = FALSE;
+                        }
+                    }
+                    ShapesFree(&shapes);
+                    SecureZeroMemory(copy, picture_at);
+                    free(copy);
+                } else if (picture_at) {
+                    ok = FALSE;
+                }
+            }
+            extension.flags &= ~(DWORD)NOTE_EXT_LOCKED;
+            changed = TRUE;
+        }
+        record.note.note.content_length = (DWORD)body_length;
+        ok = ok && BufferAppend(&out, &record, sizeof(record)) && BufferAppend(&out, &extension, sizeof(extension));
+        if (header.version >= 7) ok = ok && BufferAppend(&out, &folder, sizeof(folder));
+        if (header.version >= 8) ok = ok && BufferAppend(&out, &page, sizeof(page));
+        ok = ok && BufferAppend(&out, body, body_length) && BufferAppend(&out, links, links_length);
+        free(sealed);
+        if (plain) {
+            SecureZeroMemory(plain, length);
+            free(plain);
+        }
+    }
+    if (ok && pos < size) ok = BufferAppend(&out, in + pos, size - pos);
+    if (shapes_file && !NotesCloseDurably(shapes_file)) ok = FALSE;
+    if (ok && changed) {
+        WCHAR temporary[MAX_PATH * 2];
+        swprintf_s(temporary, _countof(temporary), L"%s.tmp", path);
+        FILE *file = _wfopen(temporary, L"wb");
+        BOOL written = file != NULL;
+        if (file) {
+            written = fwrite(out.data, 1, out.length, file) == out.length;
+            if (!NotesCloseDurably(file)) written = FALSE;
+        }
+        if (!written || !EraseAndReplace(temporary, path)) {
+            EraseFile(temporary);
+            ok = FALSE;
+        }
+    }
+    if (shapes_file) {
+        if (!ok || !EraseAndReplace(shapes_waiting, shapes_path)) {
+            EraseFile(shapes_waiting);
+            ok = FALSE;
+        }
+    }
+    free(out.data);
+    free(in);
+    /* the lock settings kept beside the backup follow it */
+    if (ok && !others && path_length > 4 && _wcsicmp(path + path_length - 4, L".dat") == 0) {
+        WCHAR ini[MAX_PATH * 2], settings[MAX_PATH];
+        wcscpy_s(ini, _countof(ini), path);
+        wcscpy_s(ini + path_length - 4, 5, L".ini");
+        SettingsPath(settings);
+        if (FileExists(ini)) {
+            if (rekey->unlock) WritePrivateProfileStringW(L"Lock", NULL, NULL, ini);
+            else NotesKeepLockSettings(settings, ini);
+        }
+    }
+    return ok && complete;
+}
+
+static void RekeyCopy(const WCHAR *path, void *data)
+{
+    if (!RekeyOneBackup(path, (const Rekey *)data)) CountUncleaned(path);
+}
+
+/* Returns FALSE when some copy still opens only with the old password; the user is told. */
+static BOOL RekeyBackups(HWND owner, const Rekey *rekey)
+{
+    WaitForAttachmentCopy();
+    g_uncleaned = 0;
+    ForOldCopies(RekeyCopy, (void *)rekey);
+    if (!g_uncleaned) return TRUE;
+    WCHAR text[MAX_PATH + 300];
+    swprintf_s(text, _countof(text),
+               L"%d old copies of your notes could not be updated and still open only with the old password, "
+               L"for example \"%s\".", g_uncleaned, g_uncleaned_name);
+    g_uncleaned = 0;
+    MessageBoxW(owner, text, APP_TITLE, MB_OK | MB_ICONWARNING);
+    return FALSE;
 }
 
 /* The shared tail of changing the password and of recovering it: everything
@@ -19249,7 +21415,7 @@ typedef BOOL (*LockReverifyFn)(const WCHAR *settings_path, const WCHAR *credenti
 
 static void FinishPasswordReset(HWND window, const WCHAR *path, LockReverifyFn reverify,
                                 WCHAR *credential, size_t credential_capacity,
-                                const WCHAR *prompt_title, const WCHAR *success_message)
+                                BOOL keep_old, const WCHAR *prompt_title, const WCHAR *success_message)
 {
     WCHAR new_password[256];
     if (!NoteLockPrompt(window, prompt_title,
@@ -19272,8 +21438,35 @@ static void FinishPasswordReset(HWND window, const WCHAR *path, LockReverifyFn r
                              path);
     GetPrivateProfileStringW(L"Lock", L"RecoveryKey", L"", old_recovery_key, 200, path);
     WCHAR code[64];
+    Rekey rekey = { 0 };
+    BOOL have_old = NoteLockExportKey(rekey.old_key);
+    /* Windows may have been locked, or Lock now used, while the box was up: a note shut again under the old key
+     * would be left behind by the change. */
+    BOOL shut_again = !have_old;
+    for (Note *note = g_notes; note && !shut_again; note = note->next) {
+        BYTE *plain = NULL;
+        size_t length = 0;
+        if (note->sealed && NoteLockOpen(note->sealed, note->sealed_length, &plain, &length)) {
+            SecureZeroMemory(plain, length);
+            free(plain);
+            shut_again = TRUE;
+        }
+    }
+    if (shut_again) {
+        MessageBoxW(window, L"Your notes were locked again in the meantime, so the password was not changed.",
+                    APP_TITLE, MB_OK | MB_ICONINFORMATION);
+        SecureZeroMemory(&rekey, sizeof(rekey));
+        SecureZeroMemory(credential, credential_capacity);
+        SecureZeroMemory(new_password, sizeof(new_password));
+        RefreshNoteList();
+        return;
+    }
     CreateBackup(); /* with the settings as they are: it still opens with what worked until now */
-    BOOL ok = NoteLockSetPassword(path, new_password, code, _countof(code)) &&
+    WCHAR added[16] = L""; /* where the present password's check data was kept, for notes left sealed under it */
+    /* the notes on disk are brought up to date first: the mark below is of that file */
+    BOOL ok = SaveAllNotes(window, TRUE) && NotesBeginLockChange(path, g_data_path) &&
+              (!keep_old || NoteLockKeepAsOld(path, added, _countof(added))) &&
+              NoteLockSetPassword(path, new_password, code, _countof(code)) &&
               SaveAllNotes(window, TRUE);
     if (!ok) {
         /* Put everything back so the saved notes stay readable with what they had. */
@@ -19288,18 +21481,85 @@ static void FinishPasswordReset(HWND window, const WCHAR *path, LockReverifyFn r
                                    old_recovery_verifier[0] ? old_recovery_verifier : NULL, path);
         WritePrivateProfileStringW(L"Lock", L"RecoveryKey",
                                    old_recovery_key[0] ? old_recovery_key : NULL, path);
+        if (added[0]) WritePrivateProfileStringW(added, NULL, NULL, path);
+        NotesEndLockChange(path);
         reverify(path, credential);
         MessageBoxW(window, L"The password was not changed.", APP_TITLE,
                     MB_OK | MB_ICONERROR);
     } else {
         KeepLatestLockSettings();
+        if (have_old) RekeyBackups(window, &rekey); /* the old password and code stop working there too */
         ShowRecoveryCode(window, code);
-        ShowStatusMessage(success_message);
+        NotesEndLockChange(path); /* only now is it finished: the new code has been shown */
+        ShowStatusMessage(keep_old ? L"The password was changed. Some notes could not be opened and are unchanged."
+                                   : success_message);
     }
+    SecureZeroMemory(&rekey, sizeof(rekey));
     SecureZeroMemory(credential, credential_capacity);
     SecureZeroMemory(new_password, sizeof(new_password));
     SecureZeroMemory(code, sizeof(code));
     RefreshNoteList();
+}
+
+/* Before a new password, every locked note is opened with the present key. One whose text will not decrypt
+ * (damaged, or locked under an older password) does not stop the change: after asking, it is left as it is, and
+ * *keep_old says that the present password's check data must be kept for it. FALSE when the change is off. */
+static BOOL OpenAllForNewPassword(HWND window, const WCHAR *path, BOOL *keep_old)
+{
+    *keep_old = FALSE;
+    Note *unreadable = NULL;
+    for (Note *note = g_notes; note; note = note->next) {
+        BYTE *plain = NULL;
+        size_t length = 0;
+        if (!note->sealed) continue;
+        if (NoteLockOpen(note->sealed, note->sealed_length, &plain, &length)) {
+            SecureZeroMemory(plain, length);
+            free(plain);
+        } else if (!unreadable) {
+            unreadable = note;
+        }
+    }
+    if (unreadable) {
+        if (!NoteLockCanKeepAsOld(path)) {
+            MessageBoxW(window, L"There is no room to keep another old password, so the password was not changed. "
+                                L"Delete the locked notes that do not open, then try again.",
+                        APP_TITLE, MB_OK | MB_ICONERROR);
+            return FALSE;
+        }
+        RefreshNoteList();
+        if (g_notebook_view) NavigateToNote(unreadable); /* its title is locked inside it: show which it is */
+        else SelectNoteInList(unreadable);
+        WCHAR question[600];
+        swprintf_s(question, _countof(question), L"%s\n\n%s",
+                   Tr(L"Some locked notes could not be opened: they are damaged, or use an older password. One of "
+                      L"them is now selected."),
+                   Tr(L"Change the password for the other notes? The ones that could not be opened stay as they are "
+                      L"and do not get the new password."));
+        if (MessageBoxW(window, question, APP_TITLE, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+            return FALSE;
+        }
+        if (!NoteLockIsOpen()) {
+            /* Windows was locked while the question was up */
+            MessageBoxW(window, L"Your notes were locked again in the meantime, so the password was not changed.",
+                        APP_TITLE, MB_OK | MB_ICONINFORMATION);
+            return FALSE;
+        }
+        *keep_old = TRUE;
+    }
+    for (Note *note = g_notes; note; note = note->next) {
+        BYTE *plain = NULL;
+        size_t length = 0;
+        if (!note->sealed) continue;
+        if (!NoteLockOpen(note->sealed, note->sealed_length, &plain, &length)) {
+            if (*keep_old) continue;
+        } else if (OpenSealedNoteFrom(note, plain, length)) {
+            continue;
+        }
+        MessageBoxW(window, L"A locked note could not be opened, so the password was not changed.",
+                    APP_TITLE, MB_OK | MB_ICONERROR);
+        return FALSE;
+    }
+    return TRUE;
 }
 
 static void ChangeLockPassword(HWND window)
@@ -19325,21 +21585,119 @@ static void ChangeLockPassword(HWND window)
                     MB_OK | MB_ICONWARNING);
         return;
     }
-    /* Everything must be open with the old key before the key changes. */
-    for (Note *note = g_notes; note; note = note->next) {
-        if (note->sealed && !OpenSealedNote(note)) {
-            SecureZeroMemory(old_password, sizeof(old_password));
-            MessageBoxW(window, L"A locked note could not be opened, so the password "
-                                L"was not changed.",
-                        APP_TITLE, MB_OK | MB_ICONERROR);
-            RefreshNoteList();
-            return;
-        }
+    /* Everything that can be must be open with the old key before the key changes. */
+    BOOL keep_old = FALSE;
+    if (!OpenAllForNewPassword(window, path, &keep_old)) {
+        SecureZeroMemory(old_password, sizeof(old_password));
+        RefreshNoteList();
+        return;
     }
     FinishPasswordReset(window, path, NoteLockTryPassword, old_password,
-                        sizeof(old_password), L"Noted - New password",
+                        sizeof(old_password), keep_old, L"Noted - New password",
                         L"\U0001F511 Password changed. Your locked notes are open "
                         L"- click Lock now when you are done.");
+}
+
+static void EraseNoteCopy(const WCHAR *path, const WCHAR *folder, const WCHAR *name, void *data)
+{
+    (void)folder;
+    (void)name;
+    (void)data;
+    EraseFile(path);
+}
+
+/* Review > Remove password: every note loses its lock first, then the password goes. */
+static void RemoveLockPassword(HWND window)
+{
+    WCHAR path[MAX_PATH];
+    SettingsPath(path);
+    if (!NoteLockHasPassword(path)) {
+        MessageBoxW(window, L"No Noted password is set.", APP_TITLE, MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    WCHAR password[256];
+    if (!NoteLockPrompt(window, L"Noted - Remove password", L"Type your current Noted password.", FALSE,
+                        L"Password", TRUE, password, _countof(password))) {
+        return;
+    }
+    BOOL right = NoteLockTryPassword(path, password);
+    SecureZeroMemory(password, sizeof(password));
+    if (!right) {
+        MessageBoxW(window, L"That password is not right.", APP_TITLE, MB_OK | MB_ICONWARNING);
+        return;
+    }
+    if (MessageBoxW(window, L"Remove your Noted password? Every locked note loses its lock, in your notes and "
+                            L"in every backup, and can be read without a password.",
+                    APP_TITLE, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+        if (!AnyNoteOpenLocked()) NoteLockForget();
+        return;
+    }
+    if (!NoteLockIsOpen()) {
+        /* Windows was locked while the question was up */
+        MessageBoxW(window, L"Your notes were locked again in the meantime, so the password was not removed.",
+                    APP_TITLE, MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    int left = 0;
+    static Note *opened[MAX_NOTES];
+    int opened_count = 0;
+    for (Note *note = g_notes; note; note = note->next) {
+        if (!note->locked) continue;
+        if (opened_count >= MAX_NOTES || !OpenSealedNote(note)) {
+            ++left; /* one locked under an older password, say: it stays as it is */
+            continue;
+        }
+        note->locked = FALSE;
+        opened[opened_count++] = note;
+    }
+    /* the notes must be on disk without their locks before the password that opens them goes, and
+     * their encrypted files and keys are kept until they are */
+    BOOL saved = SaveAllNotes(window, TRUE), ok = FALSE;
+    if (saved) {
+        for (int i = 0; i < opened_count; ++i) ReleaseSealedFiles(opened[i]);
+        WaitForAttachmentCopy();
+        EraseQueued();
+        Rekey rekey = { 0 };
+        rekey.unlock = TRUE;
+        BOOL have_old = NoteLockExportKey(rekey.old_key);
+        ok = NoteLockRemovePassword(path);
+        if (ok && have_old && RekeyBackups(window, &rekey)) {
+            /* nothing in the backups needs their encrypted files any more */
+            WCHAR folder[MAX_PATH];
+            for (int i = 0; i < opened_count && BackupAttachments(folder, _countof(folder)); ++i) {
+                ForNoteFiles(folder, opened[i]->created, EraseNoteCopy, NULL);
+            }
+        }
+        SecureZeroMemory(&rekey, sizeof(rekey));
+    } else {
+        for (int i = 0; i < opened_count; ++i) {
+            opened[i]->locked = TRUE;
+            HistoryDeleteLocked(opened[i]); /* the failed save may have written one */
+        }
+    }
+    for (int i = 0; i < opened_count; ++i) SetNoteWindowTitle(opened[i]);
+    if (ok) {
+        WCHAR kept[MAX_PATH];
+        if (GetBackupFolder(kept, _countof(kept))) {
+            wcscat_s(kept, _countof(kept), L"\\lock-latest.ini");
+            DeleteFileW(kept);
+            NotesKeepLockSettings(path, kept);
+        }
+    }
+    RefreshNoteList();
+    if (g_pane_note && NoteExists(g_pane_note)) LoadNoteIntoPane(g_pane_note, TRUE);
+    if (!saved) {
+        MessageBoxW(window, L"The password was not removed. Your notes are still locked notes; they are open "
+                            L"until you click Lock now.", APP_TITLE, MB_OK | MB_ICONERROR);
+    } else if (!ok) {
+        MessageBoxW(window, L"Your notes are no longer locked, but the password itself could not be removed.",
+                    APP_TITLE, MB_OK | MB_ICONERROR);
+    } else if (left) {
+        MessageBoxW(window, L"The password was removed. Some notes could not be opened and are still locked.",
+                    APP_TITLE, MB_OK | MB_ICONWARNING);
+    } else {
+        ShowStatusMessage(L"The password was removed. Your notes are no longer locked.");
+    }
 }
 
 /* Review > Recovery code: a code for the password as it is, no password change. Asks for the
@@ -19359,8 +21717,7 @@ static void MakeRecoveryCode(HWND window)
                     MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) {
         return;
     }
-    if (!NoteLockIsOpen() &&
-        !AskLockPassword(window, L"Type your Noted password to make a recovery code for it.")) {
+    if (!AskLockPassword(window, L"Type your Noted password to make a recovery code for it.")) {
         return;
     }
     WCHAR code[64];
@@ -19369,6 +21726,9 @@ static void MakeRecoveryCode(HWND window)
         return;
     }
     KeepLatestLockSettings();
+    Rekey rekey = { 0 }; /* same password: this takes the old code out of the backups */
+    if (NoteLockExportKey(rekey.old_key)) RekeyBackups(window, &rekey);
+    SecureZeroMemory(&rekey, sizeof(rekey));
     ShowRecoveryCode(window, code);
     SecureZeroMemory(code, sizeof(code));
     ShowStatusMessage(L"\U0001F511 Recovery code made for your current password.");
@@ -19415,18 +21775,14 @@ static void RecoverLockPassword(HWND window)
             return;
         }
     }
-    /* Everything must be open with the recovered key before it changes again. */
-    for (Note *note = g_notes; note; note = note->next) {
-        if (note->sealed && !OpenSealedNote(note)) {
-            SecureZeroMemory(code, sizeof(code));
-            MessageBoxW(window, L"A locked note could not be opened, so the password "
-                                L"was not changed.",
-                        APP_TITLE, MB_OK | MB_ICONERROR);
-            RefreshNoteList();
-            return;
-        }
+    /* Everything that can be must be open with the recovered key before it changes again. */
+    BOOL keep_old = FALSE;
+    if (!OpenAllForNewPassword(window, path, &keep_old)) {
+        SecureZeroMemory(code, sizeof(code));
+        RefreshNoteList();
+        return;
     }
-    FinishPasswordReset(window, path, NoteLockTryRecovery, code, sizeof(code),
+    FinishPasswordReset(window, path, NoteLockTryRecovery, code, sizeof(code), keep_old,
                         L"Noted - New password",
                         L"\U0001F511 Password reset. Your locked notes are open - "
                         L"click Lock now when you are done.");
@@ -19559,6 +21915,7 @@ static UINT RibbonCommandState(UINT command)
     case NOTED_RIBBON_LINK:
     case NOTED_RIBBON_NOTE_LINK:
     case NOTED_RIBBON_PICTURE:
+    case NOTED_RIBBON_PICTURE_TEXT:
     case NOTED_RIBBON_EMOJI:
     case NOTED_RIBBON_FILE_PATH:
     case NOTED_RIBBON_DIVIDER:
@@ -19885,6 +22242,9 @@ static BOOL HandleRibbonCommand(HWND window, UINT command)
     case NOTED_RIBBON_SELECT_ALL:
         HandleCommand(window, IDM_SELECT_ALL);
         break;
+    case NOTED_RIBBON_ASK:
+        AiUiOpenAsk();
+        break;
     case NOTED_RIBBON_SEARCH: {
         /* one Search: every note, or just the open note (with Replace) */
         HMENU menu = CreatePopupMenu();
@@ -19920,6 +22280,9 @@ static BOOL HandleRibbonCommand(HWND window, UINT command)
     }
     case NOTED_RIBBON_PICTURE:
         RibbonEditorCommand(IDM_INSERT_PICTURE);
+        break;
+    case NOTED_RIBBON_PICTURE_TEXT:
+        CopyPictureText(window, RibbonTextNote(), RibbonTextEditor(), FALSE);
         break;
     case NOTED_RIBBON_EMOJI:
         OpenEmojiPicker(RibbonTextNote(), RibbonTextEditor());
@@ -20097,6 +22460,9 @@ static BOOL HandleRibbonCommand(HWND window, UINT command)
     case NOTED_RIBBON_RECOVERY_CODE:
         MakeRecoveryCode(window);
         break;
+    case NOTED_RIBBON_REMOVE_PASSWORD:
+        RemoveLockPassword(window);
+        break;
     /* View */
     case NOTED_RIBBON_VIEW_NOTEBOOK:
         SetManagerViewMode(TRUE);
@@ -20153,6 +22519,142 @@ static BOOL HandleRibbonCommand(HWND window, UINT command)
     }
     NotedMainMenuRefresh(g_main_menu);
     return TRUE;
+}
+
+/* ---- Ask your notes (ai_ui.c) --------------------------------------------- */
+
+/* Every note the AI may read: not the Trash, and nothing locked. */
+static BOOL ContentsForAi(void *id, BYTE **data, size_t *length)
+{
+    Note *note = (Note *)id;
+    if (!NoteExists(note) || note->trashed_day || note->locked || note->sealed || !note->editor) return FALSE;
+    MemoryStream rtf = { 0 };
+    if (!GetEditorRtf(note->editor, &rtf)) {
+        free(rtf.data);
+        return FALSE;
+    }
+    *data = rtf.data;
+    *length = rtf.length;
+    return TRUE;
+}
+
+static int CollectForAi(AiNote **out)
+{
+    WCHAR folder[MAX_PATH];
+    int count = 0, capacity = 0;
+    AiNote *notes = NULL;
+    FlushPaneToNote();
+    BOOL pictures = FALSE;
+    if (GetNotedFolder(folder, MAX_PATH)) {
+#ifndef NOTED_PORTABLE
+        if (SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, folder) == S_OK) wcscat_s(folder, MAX_PATH, L"\\Noted");
+#endif
+        wcscat_s(folder, MAX_PATH, L"\\ai");
+        pictures = AiHasVision(folder) || OcrAvailable();
+    }
+    for (Note *note = g_notes; note; note = note->next) {
+        if (note->trashed_day || note->locked || note->sealed || !note->editor) continue;
+        if (count == capacity) {
+            capacity = capacity ? capacity * 2 : 64;
+            AiNote *grown = (AiNote *)realloc(notes, (size_t)capacity * sizeof(AiNote));
+            if (!grown) break;
+            notes = grown;
+        }
+        AiNote *item = &notes[count];
+        memset(item, 0, sizeof(*item));
+        LONG length = 0;
+        WCHAR title[MAX_NOTE_TITLE_CHARS + 8];
+        NoteShownTitle(note, title, _countof(title));
+        item->id = note;
+        item->stamp = ((unsigned long long)note->modified.dwHighDateTime << 32) | note->modified.dwLowDateTime;
+        item->title = _wcsdup(title);
+        item->text = GetEditorText(note, &length);
+        if (item->text && length > 0) TableTextCellLines(note->editor, length, item->text);
+        if (!item->title || !item->text) {
+            free(item->title);
+            free(item->text);
+            continue;
+        }
+        item->pictures = pictures && !AiUiPicturesKnown(item->id, item->stamp);
+        ++count;
+    }
+    *out = notes;
+    return count;
+}
+
+/* Selects `line` where it stands in the editor, so that the answer can be checked at a glance. */
+static void SelectAiLine(HWND editor, const WCHAR *line)
+{
+    GETTEXTLENGTHEX request = { GTL_NUMCHARS | GTL_PRECISE, 1200 };
+    LRESULT length = SendMessageW(editor, EM_GETTEXTLENGTHEX, (WPARAM)&request, 0);
+    if (length <= 0 || length > MAX_TEXT_CHARS) return;
+    WCHAR *text = (WCHAR *)calloc((size_t)length + 1, sizeof(WCHAR));
+    if (!text) return;
+    LONG got = (LONG)TableTextCellLines(editor, (LONG)length, text);
+    const WCHAR *at = got > 0 && got <= length ? wcsstr(text, line) : NULL;
+    if (at) {
+        CHARRANGE range = { (LONG)(at - text), (LONG)(at - text + wcslen(line)) };
+        SetFocus(editor);
+        /* the end first and then the start, so that the start of the line is in view */
+        CHARRANGE end = { range.cpMax, range.cpMax };
+        SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&end);
+        SendMessageW(editor, EM_SCROLLCARET, 0, 0);
+        SendMessageW(editor, EM_EXSETSEL, 0, (LPARAM)&range);
+        SendMessageW(editor, EM_SCROLLCARET, 0, 0);
+    }
+    free(text);
+}
+
+static void OpenNoteForAi(void *id, const wchar_t *line)
+{
+    Note *note = (Note *)id;
+    if (!NoteExists(note) || note->trashed_day) return;
+    NavigateToNote(note);
+    HWND editor = g_notebook_view ? g_pane_editor : note->editor;
+    if (line && line[0] && editor) SelectAiLine(editor, line);
+}
+
+static void OpenAiSettings(void)
+{
+    g_settings_page = 5;
+    ShowSettingsDialog(g_manager);
+}
+
+static void RelayoutManager(void)
+{
+    RECT client;
+    if (!g_manager) return;
+    GetClientRect(g_manager, &client);
+    LayoutManager(g_manager, client.right, client.bottom);
+}
+
+static BOOL AiDark(void)
+{
+    return g_dark;
+}
+
+static void StartAi(HWND manager)
+{
+    static WCHAR folder[MAX_PATH], settings[MAX_PATH];
+    if (!GetNotedFolder(folder, MAX_PATH) || !GetSettingsPath(settings, MAX_PATH)) return;
+#ifndef NOTED_PORTABLE
+    /* Gigabytes of model do not belong in the roaming profile. */
+    if (SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, folder) == S_OK) wcscat_s(folder, MAX_PATH, L"\\Noted");
+#endif
+    wcscat_s(folder, MAX_PATH, L"\\ai");
+    AiHost host = { manager, g_instance, g_font_ui, g_font_title, folder, settings, CollectForAi, ContentsForAi, OpenNoteForAi,
+                    OpenAiSettings, RelayoutManager, DarkDialogErase, DarkDialogColor, DarkDialogControls, AiDark };
+    AiUiStart(&host);
+}
+
+/* The drawing board and the code window hold work that is not in any note yet. */
+static BOOL CALLBACK FindUnfinishedWindow(HWND window, LPARAM found)
+{
+    WCHAR name[64] = L"";
+    GetClassNameW(window, name, (int)_countof(name));
+    if (wcscmp(name, L"NotedSketchWindow") != 0 && wcscmp(name, L"NotedCodeDialog") != 0) return TRUE;
+    *(HWND *)found = window;
+    return FALSE;
 }
 
 static LRESULT CALLBACK ManagerWindowProc(HWND window, UINT message,
@@ -20214,6 +22716,7 @@ static LRESULT CALLBACK ManagerWindowProc(HWND window, UINT message,
         if (!CreateNotebookControls(window)) return -1;
         CreateBacklinkControls(window);
         UpdateUiStart(window, g_instance, g_font_ui);
+        StartAi(window);
         SendMessageW(g_search_edit, EM_LIMITTEXT, 255, 0);
         SetWindowSubclass(g_search_edit, SearchBoxProc, 4, 0);
         SendMessageW(g_search_edit, 0x1501 /* EM_SETCUEBANNER */, FALSE,
@@ -20254,13 +22757,23 @@ static LRESULT CALLBACK ManagerWindowProc(HWND window, UINT message,
         SendMessageW(window, WM_SIZE, SIZE_RESTORED,
                      MAKELPARAM(client.right, client.bottom));
         ApplyManagerTheme();
+        {
+            /* before anything can write the notes file */
+            WCHAR settings[MAX_PATH];
+            if (GetDataPath() && GetSettingsPath(settings, _countof(settings))) {
+                g_unfinished_change = NotesFinishInterruptedLockChange(settings, g_data_path);
+            }
+        }
         if (!LoadNotes(window) || !LoadShapesFile()) {
             g_load_failed = TRUE; /* stop here: running on would save over what did not load */
             return -1;
         }
         KeepLatestLockSettings();
+        WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
         CleanOrphanPictures();
         PurgeOldTrash();
+        CleanLeftOpen();
+        PostMessageW(window, WM_NOTED_PROTECT, 0, 0);
         GetSystemTimeAsFileTime(&g_history_session_start);
         SetTimer(window, ID_HISTORY_TIMER, 4000, NULL);
         WikiRestyleAllSoon();
@@ -20725,23 +23238,80 @@ static LRESULT CALLBACK ManagerWindowProc(HWND window, UINT message,
             }
         }
         return 0;
+    case WM_WTSSESSION_CHANGE:
+        /* Windows was locked (Win+L): open locked notes are shut and written at once */
+        /* what was copied from a locked note leaves the clipboard; if Windows does not let it while locked,
+         * on the way back */
+        static BOOL clipboard_left;
+        if (wparam == WTS_SESSION_UNLOCK && clipboard_left) clipboard_left = !NoteLockEmptyLockedCopy(window);
+        if (wparam == WTS_SESSION_LOCK) {
+            clipboard_left = !NoteLockEmptyLockedCopy(window);
+            LinksFree(g_copied_links, g_copied_count);
+            g_copied_count = 0;
+            NoteLockCancelPrompts(); /* what they were asked for is called off */
+            FlushPaneToNote();
+            if (AnyNoteOpenLocked()) {
+                BOOL all = LockAllNow(TRUE);
+                KillTimer(window, ID_SAVE_TIMER);
+                SaveAllNotes(window, FALSE);
+                if (!all) {
+                    MessageBoxW(window, L"Some locked notes could not be locked and are still open.", APP_TITLE,
+                                MB_OK | MB_ICONWARNING);
+                }
+            } else {
+                NoteLockForget();
+            }
+        }
+        return 0;
+    case WM_NOTED_PROTECT:
+        if (g_unfinished_change) {
+            MessageBoxW(window,
+                        g_unfinished_change == 1
+                            ? L"A password change did not finish, so your previous password still works."
+                            : L"Your password was changed, but Noted closed before it finished. Make a new recovery "
+                              L"code on the Review tab. Older backups still open with the previous password.",
+                        APP_TITLE, MB_OK | MB_ICONINFORMATION);
+            g_unfinished_change = 0;
+        }
+        ProtectOlderLocks(window);
+        return 0;
+    case WM_NOTED_BACKUP_DONE:
+        ShowStatusMessage(wparam ? L"Some attached files could not be copied into the backup."
+                                 : L"The attached files are in the backup.");
+        if (wparam) {
+            MessageBoxW(window, L"Some attached files could not be copied into the backup.", APP_TITLE,
+                        MB_OK | MB_ICONWARNING);
+        }
+        return 0;
     case WM_CLOSE:
         /* Closing the manager keeps Noted running in the tray; notes stay
          * exactly where they are. Exit is File > Exit or the tray menu. */
         if (g_tray_icon_installed) {
             ShowWindow(window, SW_HIDE);
             /* Walking away from the manager locks the locked notes again. */
-            if (AnyNoteOpenLocked()) {
-                FlushPaneToNote();
-                LockAllNow(TRUE);
-            }
+            FlushPaneToNote();
+            LockAllNow(TRUE); /* with nothing open this only forgets the key */
             return 0;
         }
         /* No tray icon to come back from: fall through to a real exit. */
-    case WM_NOTED_EXIT:
+    case WM_NOTED_EXIT: {
+        HWND unfinished = NULL;
+        EnumThreadWindows(GetCurrentThreadId(), FindUnfinishedWindow, (LPARAM)&unfinished);
+        if (unfinished) { /* it would go without a question: show it instead of closing */
+            static BOOL telling;
+            SetForegroundWindow(unfinished);
+            if (!telling) {
+                telling = TRUE;
+                MessageBoxW(unfinished, L"Finish or close this window first, then choose Exit again.",
+                            APP_TITLE, MB_OK | MB_ICONINFORMATION);
+                telling = FALSE;
+            }
+            return 0;
+        }
         FlushPaneToNote(); /* what is still being typed in the notebook pane */
         if (AnyNoteOpenLocked()) LockAllNow(TRUE); /* no opened pictures left lying about */
         if (g_dirty && !SaveAllNotes(window, TRUE)) return 0;
+        WaitForAttachmentCopy();
         RemoveTrayIcon(window);
         g_shutting_down = TRUE;
         while (g_notes) {
@@ -20749,6 +23319,7 @@ static LRESULT CALLBACK ManagerWindowProc(HWND window, UINT message,
         }
         DestroyWindow(window);
         return 0;
+    }
     case WM_QUERYENDSESSION:
         return TRUE;
     case WM_ENDSESSION:
@@ -20757,9 +23328,12 @@ static LRESULT CALLBACK ManagerWindowProc(HWND window, UINT message,
             FlushPaneToNote();
             if (AnyNoteOpenLocked()) LockAllNow(TRUE);
             if (g_dirty) SaveAllNotes(window, FALSE);
+            WaitForAttachmentCopy();
         }
         return 0;
     case WM_DESTROY:
+        WTSUnRegisterSessionNotification(window);
+        AiUiStop();
         UpdateUiStop();
         PostQuitMessage(0);
         return 0;
@@ -21040,7 +23614,15 @@ static BOOL UseCopy(const WCHAR *copy)
         wcscpy_s(beside + length - 4, 5, L".shp");
         ShapesFilePath(shapes, _countof(shapes));
         if (GetFileAttributesW(beside) != INVALID_FILE_ATTRIBUTES) NotesCopyFile(beside, shapes);
+        WCHAR folders[MAX_PATH];
+        wcscpy_s(beside + length - 4, 5, L".brn");
+        if (GetFoldersPath(folders, _countof(folders)) &&
+            GetFileAttributesW(folders) == INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesW(beside) != INVALID_FILE_ATTRIBUTES) {
+            NotesCopyFile(beside, folders);
+        }
     }
+    BringAttachments(copy);
     return TRUE;
 }
 
@@ -21229,6 +23811,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous,
         sizeof(common_controls), ICC_LISTVIEW_CLASSES
     };
     NoteLockSetDarkSource(LockDialogsDark);
+    SketchSetPrivateSource(ShowsLockedNote, NoteLockMarkLockedCopy);
     if (!InitCommonControlsEx(&common_controls)) {
         GdiplusShutdown(g_gdiplus_token);
         FreeLibrary(g_rich_edit_module);
@@ -21341,6 +23924,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous,
     int result;
     while ((result = (int)GetMessageW(&message, NULL, 0, 0)) > 0) {
         if (g_find_dialog && IsDialogMessageW(g_find_dialog, &message)) continue; /* Find / Replace */
+        if (AiUiMessage(&message)) continue; /* Ask your notes */
         HWND target = GetAncestor(message.hwnd, GA_ROOT);
         if (!target ||
             !TranslateAcceleratorW(target, g_accelerators, &message)) {

@@ -1,6 +1,28 @@
 # What's new in Noted
 
-[1.1.0](#110--26-december-2026) · [1.0.0](#100--25-december-2026)
+[1.2.0](#120--1-january-2027) · [1.1.0](#110--26-december-2026) · [1.0.0](#100--25-december-2026)
+
+---
+
+## 1.2.0 · 1 January 2027
+
+### ✨ Features
+- **Ask your notes:** type a question and get an answer from your own notes, with the pages it came from. The AI runs on your PC, and your questions and notes are not sent anywhere. Locked notes and the Trash are left out.
+- Add the AI when you like, under **File → Settings → Ask your notes**: about 3.1 GB, plus 0.7 GB to read the words in pictures. Recommended: a PC with 8 GB of memory or more. Each answer links to its pages, so you can check the details in one click.
+- **Copy the words from a picture:** click a picture, then **Insert → Picture text**.
+- **Better OneNote import:** arrows, boxes, drawings and attached files now come along when Noted can read them.
+- **Attached files:** open them from the note. They are part of your backups.
+- **Remove your password:** you can now do it, with **Review → Remove password**.
+
+### 🔐 Locked notes
+- A new password needs at least 8 characters, with a number and a special character.
+- A locked note hides its title, and locks again when you lock Windows.
+- Text copied from a locked note stays out of Windows' clipboard history.
+
+### 🛠️ Fixes
+- Deleting the top row of a merged table cell keeps its words.
+- A full disk no longer passes for a finished backup or an empty list of drawings.
+- Translations brought up to date and corrected in all eight other languages.
 
 ---
 

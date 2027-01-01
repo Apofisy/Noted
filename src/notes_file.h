@@ -25,7 +25,9 @@ extern "C" {
 #define FILE_MAGIC 0x4445544Eu
 /* Version 6 can hold encrypted (locked) notes; older Noted builds refuse it
  * instead of mistaking the encrypted bytes for text. */
-#define FILE_VERSION 8u
+/* Version 9: a locked note's links and file keys are inside its encrypted text; builds that would lose
+ * them refuse the file. */
+#define FILE_VERSION 9u
 
 #pragma pack(push, 1)
 typedef struct {
@@ -102,6 +104,13 @@ BOOL NotesCloseDurably(FILE *file);
 /* Puts `from` in the place of `to` in one step, trying again for a moment if another program
  * (antivirus, a sync tool) is holding it. */
 BOOL NotesReplaceFile(const WCHAR *from, const WCHAR *to);
+/* A password change writes the new password first and the notes after it. Before it starts, the lock settings
+ * are put aside with a mark of the notes file as it is; if Noted stops in between, the next start puts them back. */
+BOOL NotesBeginLockChange(const WCHAR *settings_path, const WCHAR *notes_path);
+void NotesEndLockChange(const WCHAR *settings_path);
+/* 0 nothing was left unfinished; 1 the notes were not saved, so the previous password is back; 2 the notes had
+ * been saved, so the new password stays. */
+int NotesFinishInterruptedLockChange(const WCHAR *settings_path, const WCHAR *notes_path);
 /* Copies through a temporary file, so `to` is either the old file or the whole new one. */
 BOOL NotesCopyFile(const WCHAR *from, const WCHAR *to);
 
@@ -119,6 +128,9 @@ void NotesRepairHistory(const WCHAR *path, DWORD magic, DWORD max_length);
 /* The lock settings (without them locked notes cannot be opened, whatever the password), copied
  * into a small file kept beside each backup. TRUE if there was something to keep and it was kept. */
 BOOL NotesKeepLockSettings(const WCHAR *settings_path, const WCHAR *kept_path);
+/* Puts the lock settings in use into the kept file (made if it is not there). What the file already had under
+ * another password stays, among its older passwords. */
+BOOL NotesAddLockSettings(const WCHAR *settings_path, const WCHAR *kept_path);
 /* Brings them back from such a file: as the current password if there is none, otherwise as an older
  * password (so notes locked under it can still be opened), unless it is already known. TRUE if the
  * settings were changed. */
