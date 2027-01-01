@@ -5,7 +5,11 @@ import {AbsoluteFill, Audio, Composition, Img, Sequence, interpolate, registerRo
   useCurrentFrame, useVideoConfig, Easing} from 'remotion';
 import {Hunting, Found} from './Students';
 import script from '../public/narration.json';
-import recorded from '../public/rec/scenes.json';
+import tour from '../public/rec/scenes.json';
+import asked from '../public/ai/scenes.json';
+
+// the "Ask your notes" pictures are recorded by record_ai.py and kept apart, under ai/
+const recorded = {...tour, ...Object.fromEntries(Object.entries(asked).map(([k, v]) => [`ai/${k}`, v]))};
 
 const FPS = 30;
 const TEAL = '#1f8f80', DEEP = '#0c4a43', INK = '#14222b', CREAM = '#fff9e3', NOTE = '#ffe77a';
@@ -75,7 +79,7 @@ const Caption = ({text, seconds}) => {
   );
 };
 
-const frameFile = (scene, index) => staticFile(`rec/${scene}/${String(index + 1).padStart(4, '0')}.png`);
+const frameFile = (scene, index) => staticFile(`${scene.startsWith('ai/') ? '' : 'rec/'}${scene}/${String(index + 1).padStart(4, '0')}.png`);
 
 // A recorded window, playing its frames, with a camera that moves from `from` to `to`.
 // A camera is [left, top, width] in the picture's own pixels.
@@ -287,6 +291,21 @@ const Body = ({id, length}) => {
     case 'shapes': return <Centre><Window scene="shapes" width={1260} length={length} from={[300, 130, 1286]} to={[610, 330, 900]} /></Centre>;
     case 'board': return <Board length={length} />;
     case 'search': return <Centre><Window scene="search" width={1260} length={length} from={[0, 0, 1100]} to={[0, 130, 1300]} playTo={0.6} /></Centre>;
+    case 'ask': return <Centre><Window scene="ai/ask" width={840} length={length} playTo={0.62} /></Centre>;
+    case 'askopen': return <Centre><Window scene="ai/open" width={1300} length={length} playTo={0.5} from={[0, 0, 1586]} to={[330, 190, 1256]} move={[0.3, 0.7]} /></Centre>;
+    case 'askpic': {
+      const cut = Math.round(length * 0.42);
+      return (
+        <>
+          <Sequence durationInFrames={cut}>
+            <Centre><Window scene="ai/invoice" width={1300} length={cut} from={[0, 0, 1586]} to={[340, 190, 1000]} move={[0.1, 0.8]} /></Centre>
+          </Sequence>
+          <Sequence from={cut}>
+            <Centre><Window scene="ai/picture" width={840} length={length - cut} playTo={0.7} /></Centre>
+          </Sequence>
+        </>
+      );
+    }
     case 'sticky': return (
       <>
         <AbsoluteFill style={{background: `linear-gradient(160deg, ${TEAL}, ${DEEP})`, top: 170}} />

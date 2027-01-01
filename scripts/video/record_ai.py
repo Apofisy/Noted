@@ -43,9 +43,9 @@ def invoice():
     draw = ImageDraw.Draw(picture)
     big = ImageFont.truetype("C:/Windows/Fonts/segoeuib.ttf", 30)
     font = ImageFont.truetype("C:/Windows/Fonts/segoeui.ttf", 24)
-    draw.text((30, 22), "Riverside Garage", font=big, fill="black")
-    for i, (what, cost) in enumerate((("Oil and filter", "68.00"), ("Brake pads", "112.50"), ("Labour", "90.00"),
-                                      ("Total paid", "270.50"), ("Next service", "14 March 2027"))):
+    draw.text((30, 22), "Campus Bookshop", font=big, fill="black")
+    for i, (what, cost) in enumerate((("Lab coat", "24.00"), ("Biology textbook", "46.50"), ("Notebooks", "8.00"),
+                                      ("Total paid", "78.50"), ("Return by", "30 March 2027"))):
         draw.text((30, 90 + i * 48), what, font=font, fill="black")
         draw.text((390, 90 + i * 48), cost, font=font, fill="black")
     path = n.DEMO / "invoice.png"
@@ -98,26 +98,26 @@ def main():
 def record():
     h = n.manager()
     n.place(h, 1600, 1000)
-    r.named(h, I["NEW_TAG"], "Home")
-    r.named(h, I["NEW_GROUP"], "Everyday")
+    r.named(h, I["NEW_TAG"], "Campus")
+    r.named(h, I["NEW_GROUP"], "Biology")
     for title, words in (
-            ("Appointments", "Dentist: Thursday 18 March at 10:30, Dr Patel.\nHair: Saturday 27 March at 2pm."),
-            ("Wi-Fi at the flat", "Network: Harbour\nPassword: blue-kettle-42"),
-            ("Lemon cake", "Three lemons, two eggs, a cup of sugar. Bake 40 minutes."),
-            ("Holiday ideas", "Lisbon in May, or the lakes in September.")):
+            ("Exam dates", "Biology exam: Thursday 18 March at 10:30, Room B12.\nChemistry exam: Monday 22 March at 9am."),
+            ("Lab group", "Partners: Sam and Priya.\nLab coat and goggles every Tuesday."),
+            ("Reading list", "Chapter 4: cell membranes.\nChapter 7: photosynthesis."),
+            ("Thesis ideas", "Enzymes and temperature, or light and plant growth.")):
         editor = r.new_page(h, title)
         n.type_text(editor, words)
         time.sleep(0.8)
-    r.new_page(h, "Car service")
+    r.new_page(h, "Bookshop receipt")
     insert_picture(invoice())
-    r.new_page(h, "Shopping")
+    r.new_page(h, "To do")
     time.sleep(1.5)
 
     n.command(I["ASK"], wait=1.5)
     ask = r.one("NotedAskWindow")
     # the AI is started and the picture read before the camera runs: the video shows a warm start
     edit = n.user32.GetDlgItem(ask, QUESTION)
-    r.text_of(edit, "What is the wifi password?")
+    r.text_of(edit, "Who is in my lab group?")
     n.post(ask, 0x0111, ASK, 0)
     time.sleep(20)
     n.post(ask, 0x0010, 0, 0)  # closed and opened again: an empty window
@@ -127,14 +127,14 @@ def record():
 
     r.scene("start", lambda: ask)
     r.snap(1)
-    answer(ask, "When is my dentist appointment?", "ask")
+    answer(ask, "When is my biology exam?", "ask")
     r.scene("open", lambda: h)
     r.snap(6)
     n.post(ask, 0x0111, SOURCE, n.user32.GetDlgItem(ask, SOURCE))
     for _ in range(14):
         r.snap(wait=0.12)
     r.snap(10, wait=0.5)
-    answer(ask, "How much did the car service cost?", "picture")
+    answer(ask, "How much did I pay at the bookshop?", "picture")
     r.scene("invoice", lambda: h)
     n.post(ask, 0x0111, SOURCE, n.user32.GetDlgItem(ask, SOURCE))
     r.snap(6, wait=1.5)
